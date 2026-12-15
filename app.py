@@ -2,14 +2,24 @@
 RailRoad Pulse  -  India Live Transit Tracker
 Trains (all India) + UP Roadways (UPSRTC) buses  |  Streamlit app  |  A Camel NBFC Analytics product
 
-Tabs:  Live Train | Trains Between Stations | Station Board | UP Roadways Bus | About | Contact
-Contact form delivery (same secrets as the Camel website): [email] Gmail SMTP, [sheet] Google Sheet webhook, local CSV.
+Tabs : Live Train | Trains Between Stations | Station Board | UP Roadways Bus | About | Contact
+
+v2.2 fixes
+  1. Current station codes  - old open-data codes replaced (BCT -> MMCT Mumbai Central, CSTM -> CSMT,
+                              ALD -> PRYJ, MGS -> DDU, HBJ -> RKMP ...) + optional station_overrides.csv
+  2. Only stopping stations - route / map / timeline / table show only halts (origin + destination kept)
+  3. Auto-updating time     - header clock ticks every second; live panel, station board and
+                              "Due in" refresh automatically (no page reload)
 
 Data sources
-  * Train route/timetable : train API provider (if key set)  ->  fallback DataMeet open dataset (CC0)
+  * Train route/timetable : train API provider (if key set) -> fallback DataMeet open dataset (CC0)
   * Train live position   : provider live-status endpoint (if set) -> fallback timetable ESTIMATE (labelled)
+  * Running days          : DataMeet train master (if present) + optional train_running_days.csv
   * UPSRTC buses          : reclaim.city transit API (no key) + optional BUS_LIVE_URL + Margdarshi link
+  * Contact form          : [email] Gmail SMTP + [sheet] Google Sheet webhook + local CSV
 Config is read from .streamlit/secrets.toml or environment variables.
+
+Run : python -m streamlit run app.py --server.address 0.0.0.0 --server.port 8502
 """
 
 import os
@@ -28,29 +38,56 @@ import requests
 import streamlit as st
 
 # ======================================================================================
-# PAGE SETUP
+# PAGE SETUP + CONSTANTS
 # ======================================================================================
 st.set_page_config(page_title="RailRoad Pulse · India Live Tracker", page_icon="🚆",
                    layout="wide", initial_sidebar_state="collapsed")
 
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
+APP_DIR = Path(__file__).parent
 DATAMEET = "https://raw.githubusercontent.com/datameet/railways/master/"
 MARGDARSHI_URL = "https://margdarshi.upsrtcvlt.com/"
 
 # ---------- Company / contact details (same as Camel NBFC Analytics website) ----------
 BRAND = "Camel NBFC Analytics"
 APP_NAME = "RailRoad Pulse"
+APP_VERSION = "2.2"
 TAGLINE = "Risk analytics solutions for NBFCs, MFIs & HFCs"
-CONTACT_EMAIL = "camelnbfcanalytics@gmail.com"     # shown in the app
-NOTIFY_EMAIL = "camelnbfcanalytics@gmail.com"      # receives every contact message
+CONTACT_EMAIL = "camelnbfcanalytics@gmail.com"
+NOTIFY_EMAIL = "camelnbfcanalytics@gmail.com"
 CONTACT_PHONE = ""                                  # add later - blank shows "Will be updated soon"
 CONTACT_ADDRESS = "Shop No. 3, Nitayanand Nagar, Ghatkopar West, Mumbai - 400086"
 WORKING_HOURS = "Mon - Sat · 10:00 - 18:30 IST"
-WEBSITE_URL = ""                                    # optional - public link of the Camel website
+WEBSITE_URL = ""                                    # optional
 PHONE_TEXT = CONTACT_PHONE if CONTACT_PHONE.strip() else "Will be updated soon"
-CONTACT_FILE = Path(__file__).parent / "railroad_pulse_contact_submissions.csv"
+CONTACT_FILE = APP_DIR / "railroad_pulse_contact_submissions.csv"
 ENQUIRY_COLUMNS = ["submitted_at", "enquiry_type", "name", "email", "organisation", "phone",
                    "interest", "preferred_date", "preferred_time", "contact_mode", "message"]
+
+# ---------- FIX 1 : old open-data station code -> (current code, current name) ----------
+CODE_ALIASES = {
+    "BCT":  ("MMCT", "Mumbai Central"),
+    "CSTM": ("CSMT", "Chhatrapati Shivaji Maharaj Terminus"),
+    "ALD":  ("PRYJ", "Prayagraj Junction"),
+    "ALY":  ("PRRB", "Prayagraj Rambagh"),
+    "MGS":  ("DDU",  "Pt. Deen Dayal Upadhyaya Junction"),
+    "HBJ":  ("RKMP", "Rani Kamlapati"),
+    "FD":   ("AYC",  "Ayodhya Cantt"),
+    "MUV":  ("BNRS", "Banaras"),
+    "JHS":  ("VGLJ", "Virangana Lakshmibai Jhansi"),
+    "AWB":  ("CPSN", "Chhatrapati Sambhaji Nagar"),
+    "GR":   ("KLBG", "Kalaburagi"),
+    "GYA":  ("GAYA", "Gaya Junction"),
+    "KTT":  ("KOTA", "Kota Junction"),
+    "PUI":  ("PURI", "Puri"),
+}
+STATION_OVERRIDES_CSV = APP_DIR / "station_overrides.csv"       # code,name,state,lat,lon
+RUNNING_DAYS_CSV = APP_DIR / "train_running_days.csv"           # train_number,days
+
+# ---------- FIX 2 : show only stations where the train halts ----------
+ONLY_STOPPING_STATIONS = True
+
+DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 # ======================================================================================
 # DESIGN SYSTEM (CSS)
@@ -66,30 +103,37 @@ st.markdown(
 html, body, [class*="css"], .stApp {font-family:'Poppins', sans-serif;}
 .stApp {background: radial-gradient(1200px 500px at 10% -10%, #d8f8e6 0%, transparent 60%),
                     radial-gradient(900px 400px at 100% 0%, #e3f1ff 0%, transparent 55%), #f6fbf8;}
-
-/* ---------- no sidebar, full width ---------- */
 [data-testid="stSidebar"], [data-testid="collapsedControl"], [data-testid="stSidebarCollapsedControl"]{display:none !important;}
 header[data-testid="stHeader"]{background:transparent;}
 .block-container{max-width:100% !important; padding:0.8rem 2.2rem 1rem 2.2rem;}
 
 /* ---------- hero ---------- */
-.hero{position:relative; overflow:hidden; border-radius:22px; padding:26px 30px;
+.hero{position:relative; overflow:hidden; border-radius:22px; padding:26px 30px 30px 30px;
   background:linear-gradient(120deg,#0b6b3a 0%,#14a35c 55%,#5fdc97 100%); color:#fff;
-  box-shadow:0 18px 40px -18px rgba(11,107,58,.55); margin-bottom:18px;}
+  box-shadow:0 18px 40px -18px rgba(11,107,58,.55); margin-bottom:6px;}
 .hero h1{margin:0; font-size:2.1rem; font-weight:800; letter-spacing:-.5px; color:#fff;}
 .hero p{margin:6px 0 0 0; opacity:.92; font-size:.98rem;}
 .hero .chips{margin-top:14px; display:flex; gap:8px; flex-wrap:wrap;}
 .hero .chip{background:rgba(255,255,255,.18); border:1px solid rgba(255,255,255,.35);
   padding:5px 12px; border-radius:30px; font-size:.8rem; backdrop-filter:blur(6px);}
-.hero .clock{position:absolute; right:30px; top:24px; text-align:right;}
-.hero .clock .t{font-size:1.9rem; font-weight:700; line-height:1;}
-.hero .clock .d{font-size:.8rem; opacity:.9;}
+.hero .brand{display:inline-flex; align-items:center; gap:8px; background:rgba(255,255,255,.95); color:#0b6b3a;
+  padding:4px 14px 4px 5px; border-radius:30px; font-size:.78rem; font-weight:700; margin-bottom:10px;}
+.hero .brand .lg{width:24px; height:24px; border-radius:50%; background:#e9fbf1; display:flex; align-items:center; justify-content:center;}
 .hero .track{position:absolute; left:0; right:0; bottom:0; height:6px;
   background:repeating-linear-gradient(90deg,rgba(255,255,255,.55) 0 18px,transparent 18px 30px);
   animation:rail 1.4s linear infinite;}
 @keyframes rail{from{background-position:0 0} to{background-position:30px 0}}
 .hero .loco{position:absolute; bottom:4px; font-size:1.5rem; animation:run 14s linear infinite;}
 @keyframes run{from{left:-40px} to{left:100%}}
+
+/* ---------- live clock bar (auto-updates) ---------- */
+.clockbar{display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;
+  background:#ffffffcc; border:1px solid var(--line); border-radius:16px; padding:10px 18px; margin-bottom:12px;
+  box-shadow:0 8px 24px -18px rgba(13,43,28,.45);}
+.clockbar .t{font-size:1.45rem; font-weight:800; color:var(--g1); font-variant-numeric:tabular-nums;}
+.clockbar .d{font-size:.85rem; color:var(--muted); font-weight:600;}
+.clockbar .live{display:inline-flex; align-items:center; gap:6px; font-size:.75rem; font-weight:700; color:var(--g1);}
+.clockbar .live i{width:8px; height:8px; border-radius:50%; background:#14a35c; display:inline-block; animation:pulse 1.2s infinite;}
 
 /* ---------- tabs as app navigation ---------- */
 .stTabs [data-baseweb="tab-list"]{gap:10px; background:#ffffffcc; padding:8px; border-radius:18px;
@@ -101,12 +145,11 @@ header[data-testid="stHeader"]{background:transparent;}
   color:#fff !important; box-shadow:0 8px 18px -8px rgba(20,163,92,.8);}
 .stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"]{display:none;}
 .stTabs [data-baseweb="tab-panel"]{padding-top:16px;}
-/* nested (inner) tabs: lighter pills */
 .stTabs .stTabs [data-baseweb="tab-list"]{background:transparent; border:none; box-shadow:none; padding:0;}
 .stTabs .stTabs [data-baseweb="tab"]{height:38px; padding:0 16px; border:1px solid var(--line); background:#fff;}
 
 /* ---------- inputs ---------- */
-.stTextInput input, .stSelectbox div[data-baseweb="select"]>div, .stTimeInput input{
+.stTextInput input, .stSelectbox div[data-baseweb="select"]>div, .stTimeInput input, .stDateInput input{
   border-radius:12px !important; border:1.5px solid var(--line) !important; min-height:46px;}
 .stTextInput input:focus{border-color:var(--g2) !important; box-shadow:0 0 0 4px rgba(20,163,92,.15) !important;}
 label p{font-weight:600 !important; color:var(--ink) !important;}
@@ -128,11 +171,9 @@ label p{font-weight:600 !important; color:var(--ink) !important;}
 /* ---------- cards / KPIs ---------- */
 .kgrid{display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin:6px 0 14px 0;}
 .kpi{background:var(--card); border:1px solid var(--line); border-radius:16px; padding:14px 16px;
-  position:relative; overflow:hidden; box-shadow:0 8px 22px -18px rgba(13,43,28,.6);
-  transition:transform .2s ease;}
+  position:relative; overflow:hidden; box-shadow:0 8px 22px -18px rgba(13,43,28,.6); transition:transform .2s ease;}
 .kpi:hover{transform:translateY(-3px);}
-.kpi:before{content:""; position:absolute; left:0; top:0; bottom:0; width:5px;
-  background:linear-gradient(var(--g2),var(--g3));}
+.kpi:before{content:""; position:absolute; left:0; top:0; bottom:0; width:5px; background:linear-gradient(var(--g2),var(--g3));}
 .kpi .ic{font-size:1.2rem;} .kpi .l{font-size:.72rem; color:var(--muted); text-transform:uppercase; letter-spacing:.06em;}
 .kpi .v{font-size:1.15rem; font-weight:700; color:var(--ink); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
 
@@ -143,11 +184,12 @@ label p{font-weight:600 !important; color:var(--ink) !important;}
 .badge.live{background:#e6fff0; color:#0b6b3a; border:1px solid #9ee9be;}
 .badge.live i{width:8px; height:8px; border-radius:50%; background:#14a35c; display:inline-block; animation:pulse 1.2s infinite;}
 .badge.est{background:#fff6e5; color:#8a5a00; border:1px solid #ffd58a;}
+.badge.days{background:#eef4ff; color:#1d4ed8; border:1px solid #c7d7fe;}
 @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(20,163,92,.7)} 100%{box-shadow:0 0 0 10px rgba(20,163,92,0)}}
 
 /* ---------- journey progress rail ---------- */
 .rail{background:#fff; border:1px solid var(--line); border-radius:18px; padding:18px 22px 14px 22px; margin-bottom:14px;}
-.rail .row{display:flex; justify-content:space-between; font-size:.8rem; color:var(--muted); font-weight:600;}
+.rail .row{display:flex; justify-content:space-between; font-size:.8rem; color:var(--muted); font-weight:600; gap:8px;}
 .rail .bar{position:relative; height:10px; border-radius:10px; background:#e8f2ec; margin:22px 0 10px 0;}
 .rail .fill{position:absolute; left:0; top:0; bottom:0; border-radius:10px;
   background:linear-gradient(90deg,var(--g1),var(--g2),var(--g3)); transition:width 1s ease;}
@@ -169,15 +211,9 @@ label p{font-weight:600 !important; color:var(--ink) !important;}
 
 .empty{background:#fff; border:2px dashed var(--line); border-radius:20px; padding:34px; text-align:center; color:var(--muted);}
 .empty .big{font-size:2.6rem;}
-.footer{text-align:center; color:var(--muted); font-size:.8rem; margin-top:26px; padding:14px; border-top:1px solid var(--line);}
-.footer b{color:var(--g1);}
-
 [data-testid="stDataFrame"]{border-radius:16px; overflow:hidden; border:1px solid var(--line);}
 
-/* ---------- brand + contact ---------- */
-.hero .brand{display:inline-flex; align-items:center; gap:8px; background:rgba(255,255,255,.95); color:#0b6b3a;
-  padding:4px 14px 4px 5px; border-radius:30px; font-size:.78rem; font-weight:700; margin-bottom:10px;}
-.hero .brand .lg{width:24px; height:24px; border-radius:50%; background:#e9fbf1; display:flex; align-items:center; justify-content:center;}
+/* ---------- contact ---------- */
 .cband{background:linear-gradient(120deg,var(--g1),var(--g2)); color:#fff; border-radius:18px; padding:20px 22px;
   margin-bottom:12px; box-shadow:0 14px 30px -18px rgba(11,107,58,.8);}
 .cband h3{color:#fff; margin:0 0 4px 0;} .cband p{margin:0; opacity:.92; font-size:.9rem;}
@@ -186,23 +222,27 @@ label p{font-weight:600 !important; color:var(--ink) !important;}
 .cinfo:hover{transform:translateX(4px);}
 .cinfo .l{font-size:.72rem; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; font-weight:700;}
 .cinfo a{color:var(--g1) !important; font-weight:600;}
+
+/* ---------- footer ---------- */
+.footer{text-align:center; color:var(--muted); font-size:.8rem; margin-top:26px; padding:14px; border-top:1px solid var(--line);}
+.footer b{color:var(--g1);}
 .footer .fgrid{display:grid; grid-template-columns:2fr 1.4fr 1.6fr; gap:22px; text-align:left; margin-bottom:12px;}
 .footer h4{margin:0 0 6px 0; color:var(--ink); font-size:.95rem;}
 .footer p{margin:0 0 4px 0;}
-@media (max-width: 768px){ .footer .fgrid{grid-template-columns:1fr;} }
 
 /* ---------- responsive ---------- */
 @media (max-width: 768px){
   .block-container{padding:0.5rem 0.8rem;}
-  .hero{padding:20px 18px;} .hero h1{font-size:1.45rem;} .hero .clock{position:static; text-align:left; margin-top:10px;}
+  .hero{padding:20px 18px 26px 18px;} .hero h1{font-size:1.45rem;}
   .stTabs [data-baseweb="tab"]{height:42px; padding:0 12px; font-size:.85rem;}
   .kgrid{grid-template-columns:repeat(2,1fr);}
+  .footer .fgrid{grid-template-columns:1fr;}
 }
 /* ---------- dark mode ---------- */
 @media (prefers-color-scheme: dark){
   :root{--card:#13221a; --ink:#e7f7ee; --muted:#9dbcaa; --line:#24402f; --mint:#173326;}
   .stApp{background:#0c1712;}
-  .stTabs [data-baseweb="tab-list"], .rail, .tl, .empty{background:#13221a;}
+  .stTabs [data-baseweb="tab-list"], .rail, .tl, .empty, .clockbar{background:#13221a;}
   .rail .bar{background:#1e3428;} .st:before{background:#24402f;} .st .dot{background:#13221a;}
   .stTabs .stTabs [data-baseweb="tab"]{background:#13221a;}
   .stLinkButton a{background:#13221a !important;}
@@ -241,6 +281,10 @@ LIVE_ON = bool(TRAIN_API_KEY and TRAIN_LIVE_PATH)
 # ======================================================================================
 # HELPERS
 # ======================================================================================
+def now_ist():
+    return dt.datetime.now(IST)
+
+
 def http_get_json(url, params=None, headers=None):
     r = requests.get(url, params=params, headers=headers or {}, timeout=30)
     r.raise_for_status()
@@ -347,16 +391,130 @@ def empty_state(icon, title, sub):
                 f'<div>{sub}</div></div>', unsafe_allow_html=True)
 
 
-def refresh_controls(key):
+def refresh_controls(key, default_index=1):
     c1, c2, _ = st.columns([1.2, 1.4, 4])
     auto = c1.toggle("Auto-refresh", value=True, key=f"{key}_auto")
-    every = c2.selectbox("Every", [30, 60, 120, 300], index=1, format_func=lambda s: f"{s} sec",
+    every = c2.selectbox("Every", [15, 30, 60, 120, 300], index=default_index, format_func=lambda s: f"{s} sec",
                          key=f"{key}_every", label_visibility="collapsed", disabled=not auto)
     return every if auto else None
 
 
+# ---------- FIX 1 helpers : current station codes ----------
+def new_code(code):
+    c = str(code).upper().strip()
+    return CODE_ALIASES[c][0] if c in CODE_ALIASES else c
+
+
+ALIAS_NAMES = {new: name for _, (new, name) in CODE_ALIASES.items()}
+
+
+# ---------- FIX 2 helpers : only halting stations ----------
+def is_halt(arr, dep, flag=None):
+    """True when the train stops at this station."""
+    if flag is not None:
+        s = str(flag).strip().lower()
+        if s in ("true", "yes", "y", "1", "stop", "halt"):
+            return True
+        if s in ("false", "no", "n", "0", "pass", "--", "", "none"):
+            return False
+        try:
+            return float(re.sub(r"[^0-9.]", "", s) or 0) > 0
+        except ValueError:
+            pass
+    a, d = parse_hm(arr), parse_hm(dep)
+    if a is None or d is None:
+        return False
+    return a != d
+
+
+def keep_stops(df, flags=None):
+    """Keep origin, destination and halting stations only."""
+    if not ONLY_STOPPING_STATIONS or df is None or len(df) <= 2:
+        return df
+    df = df.reset_index(drop=True)
+    keep = []
+    for i, row in df.iterrows():
+        if i == 0 or i == len(df) - 1:
+            keep.append(True)
+        else:
+            f = flags[i] if flags is not None and i < len(flags) else None
+            keep.append(is_halt(row.get("arrival"), row.get("departure"), f))
+    out = df[keep].reset_index(drop=True)
+    return out if len(out) >= 2 else df
+
+
 # ======================================================================================
-# OPEN DATA (DataMeet, CC0)
+# RUNNING DAYS
+# ======================================================================================
+def parse_days(obj):
+    """Return a set of weekday numbers (0=Mon) from many formats, or None if unknown."""
+    if obj is None:
+        return None
+    if isinstance(obj, dict):
+        flags = {}
+        for i, d in enumerate(DAY_NAMES):
+            for k in (d, d.lower(), d.upper(), ["monday", "tuesday", "wednesday", "thursday",
+                                                 "friday", "saturday", "sunday"][i]):
+                if k in obj:
+                    flags[i] = str(obj[k]).strip().lower() in ("1", "y", "yes", "true")
+        if flags:
+            return {i for i, v in flags.items() if v}
+        for k in ("days", "running_days", "runningDays", "run_days", "runDays"):
+            if k in obj:
+                return parse_days(obj[k])
+        return None
+    if isinstance(obj, (list, tuple)):
+        if len(obj) == 7 and all(str(x).strip() in ("0", "1", "True", "False", "true", "false") for x in obj):
+            return {i for i, x in enumerate(obj) if str(x).strip().lower() in ("1", "true")}
+        return parse_days(" ".join(str(x) for x in obj))
+    s = str(obj).strip()
+    if not s or s.lower() in ("nan", "none"):
+        return None
+    if s.lower() in ("daily", "all", "all days", "everyday", "every day"):
+        return set(range(7))
+    if re.fullmatch(r"[01YNyn]{7}", s):
+        return {i for i, ch in enumerate(s) if ch in "1Yy"}
+    found = {i for i, d in enumerate(DAY_NAMES) if re.search(rf"\b{d}", s, re.I)}
+    return found or None
+
+
+def days_label(days):
+    if days is None:
+        return "Days not known"
+    if len(days) == 7:
+        return "Daily"
+    return " ".join(DAY_NAMES[i] for i in sorted(days))
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def load_days_override():
+    if not RUNNING_DAYS_CSV.exists():
+        return {}
+    try:
+        df = pd.read_csv(RUNNING_DAYS_CSV, dtype=str).fillna("")
+        out = {}
+        for _, r in df.iterrows():
+            d = parse_days(r.get("days", ""))
+            if r.get("train_number") and d is not None:
+                out[str(r["train_number"]).strip().zfill(5)] = d
+        return out
+    except Exception:
+        return {}
+
+
+def runs_on(days, origin_date):
+    return days is None or origin_date.weekday() in days
+
+
+def journey_day(v):
+    try:
+        return max(int(float(v)), 1)
+    except Exception:
+        return 1
+
+
+# ======================================================================================
+# OPEN DATA (DataMeet, CC0)  - with current station codes
 # ======================================================================================
 @st.cache_data(ttl=7 * 86400, show_spinner="Loading station master (first run only)…")
 def load_stations():
@@ -366,93 +524,27 @@ def load_stations():
         g, p = f.get("geometry") or {}, f.get("properties") or {}
         c = g.get("coordinates")
         if c and len(c) >= 2 and p.get("code"):
-            rows.append({"code": str(p["code"]).upper().strip(), "stn_name": p.get("name"),
+            code = new_code(p["code"])
+            rows.append({"code": code, "stn_name": ALIAS_NAMES.get(code, p.get("name")),
                          "state": p.get("state"), "lon": float(c[0]), "lat": float(c[1])})
-    return pd.DataFrame(rows).drop_duplicates("code").set_index("code")
-
-
-# ---------------------------- RUNNING DAYS ----------------------------
-WD = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-_WD_FULL = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-_DAY_LIST_KEYS = ("days", "running_days", "runningDays", "run_days", "runDays", "daysOfRun",
-                  "days_of_run", "runsOn", "runs_on", "running_on", "trainRunsOn")
-
-
-def _truthy(v):
-    return str(v).strip().lower() in ("1", "y", "yes", "true", "t")
-
-
-def parse_days(obj):
-    """Return frozenset of weekday ints (0=Mon..6=Sun) the train STARTS from origin, or None if unknown.
-    Understands: monday..sunday / mon..sun / runsOnMon flags, 'Daily', 'Mon,Thu', 'MTWTFSS'-style masks,
-    '1010100' bit strings, lists of names or ints."""
-    if obj is None:
-        return None
-    if isinstance(obj, dict):
-        low = {str(k).lower(): v for k, v in obj.items()}
-        found = set()
-        any_key = False
-        for i, (full, short) in enumerate(zip(_WD_FULL, [w.lower() for w in WD])):
-            for k in (full, short, f"runs_on_{short}", f"runson{short}", f"run_{short}", f"is_{full}"):
-                if k in low:
-                    any_key = True
-                    if _truthy(low[k]):
-                        found.add(i)
-        if any_key:
-            return frozenset(found)
-        for k in _DAY_LIST_KEYS:
-            if k.lower() in low and low[k.lower()] not in (None, "", []):
-                return parse_days(low[k.lower()])
-        return None
-    if isinstance(obj, (list, tuple, set)):
-        out = set()
-        for x in obj:
-            p = parse_days(x)
-            if p:
-                out |= p
-            elif isinstance(x, int) and 0 <= x <= 7:
-                out.add((x - 1) % 7 if x >= 1 else 6)
-        return frozenset(out) if out else None
-    s = str(obj).strip()
-    if not s:
-        return None
-    sl = s.lower()
-    if sl in ("daily", "all days", "all", "everyday", "every day"):
-        return frozenset(range(7))
-    if len(s) == 7 and set(s) <= {"0", "1", "Y", "N", "y", "n"}:
-        return frozenset(i for i, c in enumerate(s) if c in "1Yy")
-    if len(s) == 7 and all(c.upper() in "MTWFS-_X " for c in s):
-        mask = "MTWTFSS"
-        if any(c.upper() == mask[i] for i, c in enumerate(s)):
-            return frozenset(i for i, c in enumerate(s) if c.upper() == mask[i])
-    out = set()
-    for tok in sl.replace("/", ",").replace("|", ",").replace(" ", ",").split(","):
-        tok = tok.strip(".")
-        for i, (full, short) in enumerate(zip(_WD_FULL, [w.lower() for w in WD])):
-            if tok and (tok == short or tok == full or tok == full[:2] or tok == full[:4]):
-                out.add(i)
-    return frozenset(out) if out else None
-
-
-def days_label(days):
-    if days is None:
-        return "❔ Not available"
-    if len(days) == 7:
-        return "Daily"
-    if not days:
-        return "Not running"
-    return ", ".join(WD[i] for i in sorted(days))
-
-
-def freq_hint(name):
-    n = str(name or "").lower()
-    if "bi-weekly" in n or "biweekly" in n or "bi weekly" in n:
-        return "2 days/week"
-    if "tri-weekly" in n or "triweekly" in n:
-        return "3 days/week"
-    if "weekly" in n:
-        return "1 day/week"
-    return None
+    s = pd.DataFrame(rows).drop_duplicates("code").set_index("code")
+    if STATION_OVERRIDES_CSV.exists():
+        try:
+            ov = pd.read_csv(STATION_OVERRIDES_CSV, dtype=str).fillna("")
+            for _, r in ov.iterrows():
+                c = str(r.get("code", "")).upper().strip()
+                if not c:
+                    continue
+                if r.get("name"):
+                    s.loc[c, "stn_name"] = r["name"]
+                if r.get("state"):
+                    s.loc[c, "state"] = r["state"]
+                if r.get("lat") and r.get("lon"):
+                    s.loc[c, "lat"], s.loc[c, "lon"] = float(r["lat"]), float(r["lon"])
+        except Exception as e:
+            print(f"station_overrides.csv ignored: {e}")
+    s.index.name = "code"
+    return s
 
 
 @st.cache_data(ttl=7 * 86400, show_spinner="Loading train master (first run only)…")
@@ -462,58 +554,35 @@ def load_trains():
     for f in data.get("features", []):
         p = f.get("properties") or {}
         rows.append({"number": str(p.get("number", "")).zfill(5), "name": p.get("name"),
-                     "from": p.get("from_station_code"), "to": p.get("to_station_code"),
-                     "type": p.get("type"), "distance_km": p.get("distance"),
-                     "days": parse_days(p)})
+                     "from": new_code(p.get("from_station_code", "")), "to": new_code(p.get("to_station_code", "")),
+                     "type": p.get("type"), "distance_km": p.get("distance"), "days": parse_days(p)})
     return pd.DataFrame(rows).drop_duplicates("number")
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def load_days_override():
-    """Optional train_running_days.csv next to app.py with columns: train_number, days  (e.g. 14314, Thu)."""
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "train_running_days.csv")
-    if not os.path.exists(path):
-        return {}
-    df = pd.read_csv(path, dtype=str)
-    out = {}
-    for _, r in df.iterrows():
-        d = parse_days(r.get("days"))
-        if d is not None and str(r.get("train_number", "")).strip():
-            out[str(r["train_number"]).strip().zfill(5)] = d
-    return out
-
-
 def days_map():
-    """train_number -> frozenset(days) | None. Override CSV wins over dataset."""
     try:
-        m = dict(zip(load_trains()["number"], load_trains()["days"]))
+        dm = dict(zip(load_trains()["number"], load_trains()["days"]))
     except Exception:
-        m = {}
-    m.update(load_days_override())
-    return m
-
-
-def runs_on(days, origin_date):
-    """True / False / None(unknown) for a train whose origin departure is on origin_date."""
-    if days is None:
-        return None
-    return origin_date.weekday() in days
-
-
-def journey_day(v):
-    try:
-        d = int(float(v))
-        return max(d, 1)
-    except Exception:
-        return 1
+        dm = {}
+    dm.update(load_days_override())
+    return dm
 
 
 @st.cache_data(ttl=7 * 86400, show_spinner="Loading timetable master (first run only, ~1 min)…")
 def load_schedules():
     df = pd.DataFrame(http_get_json(DATAMEET + "schedules.json"))
     df["train_number"] = df["train_number"].astype(str).str.zfill(5)
-    df["station_code"] = df["station_code"].astype(str).str.upper().str.strip()
-    return df[["train_number", "train_name", "station_code", "station_name", "arrival", "departure", "day", "id"]]
+    df["station_code"] = df["station_code"].astype(str).map(new_code)
+    df["station_name"] = df["station_code"].map(ALIAS_NAMES).fillna(df["station_name"])
+    df = df[["train_number", "train_name", "station_code", "station_name", "arrival", "departure", "day", "id"]]
+    # halts only (origin / destination of every train kept)
+    df = df.sort_values(["train_number", "id"])
+    grp = df.groupby("train_number")["id"]
+    first = df["id"] == grp.transform("min")
+    last = df["id"] == grp.transform("max")
+    halt = [is_halt(a, d) for a, d in zip(df["arrival"], df["departure"])]
+    df["is_halt"] = first | last | pd.Series(halt, index=df.index)
+    return df.reset_index(drop=True)
 
 
 @st.cache_data(ttl=7 * 86400, show_spinner=False)
@@ -528,6 +597,8 @@ def offline_route(train_no):
     if r.empty:
         return pd.DataFrame(), None
     name = r["train_name"].iloc[0]
+    if ONLY_STOPPING_STATIONS:
+        r = r[r["is_halt"]]
     r = r.rename(columns={"station_code": "code", "station_name": "station"})
     return r[["code", "station", "arrival", "departure", "day"]].reset_index(drop=True), name
 
@@ -544,6 +615,8 @@ ACT_ARR_KEYS = ("actual_arrival", "actualArrival", "eta", "actArr", "actual_arri
 ACT_DEP_KEYS = ("actual_departure", "actualDeparture", "etd", "actDep", "actual_departure_time")
 DELAY_KEYS = ("delay", "delay_mins", "delayInMins", "late_mins", "delayArr", "delay_min", "lateBy")
 PF_KEYS = ("platform", "platform_number", "pf", "platformNo")
+HALT_KEYS = ("stop", "is_stop", "isStop", "stoppage", "isHalt", "is_halt", "halt", "halt_mins",
+             "haltMins", "halt_time", "haltTime")
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner=False)
@@ -551,7 +624,7 @@ def api_route(train_no):
     return http_get_json(TRAIN_API_BASE + TRAIN_ROUTE_PATH.format(train_no=train_no), headers=train_headers())
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=30, show_spinner=False)
 def api_live(train_no, start_date_iso):
     d = dt.date.fromisoformat(start_date_iso)
     path = TRAIN_LIVE_PATH.format(train_no=train_no, date=d.isoformat(),
@@ -560,18 +633,22 @@ def api_live(train_no, start_date_iso):
 
 
 def normalise_stops(payload):
-    rows = []
+    rows, flags = [], []
     for s in largest_dict_list(payload, must_have=CODE_KEYS):
         code = pick(s, CODE_KEYS)
         if not code:
             continue
-        rows.append({"code": str(code).upper().strip(), "station": pick(s, NAME_KEYS),
+        rows.append({"code": new_code(code), "station": pick(s, NAME_KEYS),
                      "arrival": pick(s, ARR_KEYS), "departure": pick(s, DEP_KEYS), "day": pick(s, DAY_KEYS),
                      "actual_arrival": pick(s, ACT_ARR_KEYS), "actual_departure": pick(s, ACT_DEP_KEYS),
                      "delay": pick(s, DELAY_KEYS), "platform": pick(s, PF_KEYS),
                      "api_lat": to_float(pick(s, ("lat", "latitude"))),
                      "api_lon": to_float(pick(s, ("lng", "lon", "long", "longitude")))})
-    return pd.DataFrame(rows)
+        flags.append(pick(s, HALT_KEYS))
+    df = pd.DataFrame(rows)
+    if df.empty:
+        return df
+    return keep_stops(df, None if all(f is None for f in flags) else flags)
 
 
 def add_coords(route):
@@ -582,7 +659,7 @@ def add_coords(route):
     if "api_lat" in r:
         r["lat"] = pd.to_numeric(r["api_lat"], errors="coerce").combine_first(r["lat"])
         r["lon"] = pd.to_numeric(r["api_lon"], errors="coerce").combine_first(r["lon"])
-    r["station"] = r["station"].fillna(r["code"].map(st_df["stn_name"])).fillna(r["code"])
+    r["station"] = r["code"].map(ALIAS_NAMES).fillna(r["station"]).fillna(r["code"].map(st_df["stn_name"])).fillna(r["code"])
     return r
 
 
@@ -591,10 +668,7 @@ def add_abs_times(route, start_date):
     base = dt.datetime.combine(start_date, dt.time(), tzinfo=IST)
     prev, arr_out, dep_out = None, [], []
     for _, row in r.iterrows():
-        try:
-            dmin = max(int(row.get("day")) - 1, 0)
-        except Exception:
-            dmin = 0
+        dmin = journey_day(row.get("day")) - 1
         out = []
         for v in (row.get("arrival"), row.get("departure")):
             m = parse_hm(v)
@@ -636,7 +710,8 @@ def estimate_position(r, now):
             if cur["dep_dt"] < now < nxt["arr_dt"]:
                 span = (nxt["arr_dt"] - cur["dep_dt"]).total_seconds() or 1
                 f = (now - cur["dep_dt"]).total_seconds() / span
-                return {"status": f"Running between {cur['station']} → {nxt['station']}",
+                mins = int((nxt["arr_dt"] - now).total_seconds() // 60)
+                return {"status": f"Running between {cur['station']} → {nxt['station']} · next stop in ~{mins} min",
                         "lat": cur["lat"] + (nxt["lat"] - cur["lat"]) * f,
                         "lon": cur["lon"] + (nxt["lon"] - cur["lon"]) * f,
                         "last": cur["station"], "next": nxt["station"]}
@@ -652,7 +727,7 @@ def live_position(live_json, r):
     delay = deep_find(live_json, DELAY_KEYS)
     cur_name, nxt_name = None, "-"
     if cur_code:
-        code = str(cur_code).upper().strip()
+        code = new_code(cur_code)
         hit = r.index[r["code"] == code]
         if len(hit):
             i = hit[0]
@@ -667,14 +742,6 @@ def live_position(live_json, r):
 
 
 def journey_progress(r, pos, now):
-    """0-100 % progress, using position index if known else elapsed time."""
-    if pos and pos.get("last") not in (None, "-"):
-        idx = r.index[r["station"] == pos["last"]]
-        if len(idx) and len(r) > 1:
-            base = idx[0] / (len(r) - 1) * 100
-            if str(pos.get("status", "")).startswith("Running") and idx[0] + 1 < len(r):
-                base += 100 / (len(r) - 1) / 2
-            return max(0, min(100, base))
     t0 = r["dep_dt"].dropna()
     t1 = r["arr_dt"].dropna()
     if t0.empty or t1.empty:
@@ -688,7 +755,7 @@ def journey_progress(r, pos, now):
 
 
 # ======================================================================================
-# MAP
+# MAP + TIMELINE
 # ======================================================================================
 def render_map(route_pts, marker=None, marker_label="Current position", height=560):
     layers = []
@@ -701,6 +768,8 @@ def render_map(route_pts, marker=None, marker_label="Current position", height=5
                                 get_color=[20, 163, 92], width_min_pixels=4, pickable=False))
         p = pts.copy()
         p["label"] = (p["station"] if "station" in p else p.get("code", "")).astype(str)
+        if "code" in p:
+            p["label"] = p["label"] + " (" + p["code"].astype(str) + ")"
         arr = p["arrival"].astype(str) if "arrival" in p else pd.Series("-", index=p.index)
         dep = p["departure"].astype(str) if "departure" in p else pd.Series("-", index=p.index)
         p["info"] = "Arr: " + arr + " | Dep: " + dep
@@ -742,36 +811,49 @@ def timeline_html(r, pos, now):
         a = s["arr_dt"].strftime("%H:%M") if pd.notna(s["arr_dt"]) else "--"
         d = s["dep_dt"].strftime("%H:%M") if pd.notna(s["dep_dt"]) else "--"
         dd = s["dep_dt"].strftime("%d %b") if pd.notna(s["dep_dt"]) else ""
+        halt = ""
+        if pd.notna(s["arr_dt"]) and pd.notna(s["dep_dt"]) and s["dep_dt"] > s["arr_dt"]:
+            halt = f" · halt {int((s['dep_dt'] - s['arr_dt']).total_seconds() // 60)} min"
         extra = ""
         if "platform" in s and pd.notna(s.get("platform")) and s.get("platform") not in (None, ""):
             extra = f" · PF {esc(s['platform'])}"
         rows.append(f'<div class="st {cls}"><div class="dot"></div>'
-                    f'<div><div class="n">{esc(s["station"])}</div><div class="c">{esc(s["code"])}{extra}</div></div>'
+                    f'<div><div class="n">{esc(s["station"])}</div><div class="c">{esc(s["code"])}{halt}{extra}</div></div>'
                     f'<div class="tm">{a} → {d}<span>{dd}</span></div></div>')
     return f'<div class="tl">{"".join(rows)}</div>'
 
 
 # ======================================================================================
-# HERO
+# HERO + LIVE CLOCK (FIX 3)
 # ======================================================================================
-now_ist = dt.datetime.now(IST)
 st.markdown(
     f"""
 <div class="hero">
-  <div class="brand"><span class="lg">🐪</span>A Camel NBFC Analytics product</div>
-  <h1>🚆 RailRoad Pulse</h1>
+  <div class="brand"><span class="lg">🐪</span>A {BRAND} product</div>
+  <h1>🚆 {APP_NAME}</h1>
   <p>Live tracking for every Indian Railways train and UP Roadways bus, with route and map views.</p>
   <div class="chips">
     <span class="chip">{'🟢 Live train feed ON' if LIVE_ON else '🟡 Train: timetable estimate'}</span>
+    <span class="chip">🚉 Stopping stations only</span>
     <span class="chip">🚌 UPSRTC live departures</span>
     <span class="chip">🗺️ Interactive 3D maps</span>
   </div>
-  <div class="clock"><div class="t">{now_ist:%I:%M %p}</div><div class="d">{now_ist:%A, %d %b %Y} · IST</div></div>
   <div class="track"></div><div class="loco">🚄</div>
 </div>
 """,
     unsafe_allow_html=True,
 )
+
+
+@st.fragment(run_every=1)
+def live_clock():
+    n = now_ist()
+    st.markdown(f'<div class="clockbar"><span class="t">🕒 {n:%I:%M:%S %p}</span>'
+                f'<span class="d">{n:%A, %d %b %Y} · IST</span>'
+                f'<span class="live"><i></i>Auto-updating</span></div>', unsafe_allow_html=True)
+
+
+live_clock()
 
 tab_live, tab_between, tab_board, tab_bus, tab_about, tab_contact = st.tabs(
     ["🚆  Live Train", "🔀  Trains Between Stations", "🏟️  Station Board", "🚌  UP Roadways Bus",
@@ -781,12 +863,14 @@ tab_live, tab_between, tab_board, tab_bus, tab_about, tab_contact = st.tabs(
 # ======================================================================================
 # TAB 1 - LIVE TRAIN
 # ======================================================================================
+START_CHOICES = ["Today", "Yesterday", "2 days ago", "3 days ago"]
+
 with tab_live:
     with st.form("train_form", border=False):
         c1, c2, c3, c4 = st.columns([1.3, 2.6, 1.4, 1.1], vertical_alignment="bottom")
         f_no = c1.text_input("Train number", max_chars=5, placeholder="e.g. 12951")
         f_name = c2.text_input("…or train name", placeholder="e.g. Rajdhani, Duronto, Shatabdi")
-        f_start = c3.selectbox("Journey started", ["Today", "Yesterday", "2 days ago", "3 days ago"])
+        f_start = c3.selectbox("Journey started", START_CHOICES)
         go = c4.form_submit_button("📍 Track train", use_container_width=True)
     if go:
         st.session_state["t_no"] = f_no.strip()
@@ -808,7 +892,7 @@ with tab_live:
             st.error(f"Train master unavailable: {e}")
 
     start_label = st.session_state.get("t_start", "Today")
-    start_date = now_ist.date() - dt.timedelta(days=["Today", "Yesterday", "2 days ago", "3 days ago"].index(start_label))
+    start_date = now_ist().date() - dt.timedelta(days=START_CHOICES.index(start_label))
 
     if not train_no:
         empty_state("🚆", "Where is your train?", "Enter a 5-digit train number or a name, then tap <b>Track train</b>.")
@@ -834,29 +918,15 @@ with tab_live:
             st.error(f"Train {train_no} not found.")
         else:
             route = add_abs_times(add_coords(route), start_date)
-            t_days = None
-            if TRAIN_API_KEY:
-                try:
-                    t_days = parse_days(api_route(train_no)) or None
-                except Exception:
-                    t_days = None
-            if t_days is None:
-                t_days = days_map().get(train_no)
-            dcol1, dcol2 = st.columns([3, 2])
-            dcol1.markdown(f"**📅 Runs on (from origin):** {days_label(t_days)}"
-                           + (f" · _{freq_hint(train_name)}_" if t_days is None and freq_hint(train_name) else ""))
-            ok = runs_on(t_days, start_date)
-            if ok is False:
-                st.error(f"Train {train_no} does not start on {start_date:%A, %d %b}. "
-                         f"It runs on: {days_label(t_days)}. Change 'Journey started'.")
-            elif ok is None and freq_hint(train_name):
-                st.warning("This is a non-daily train and its running days are not in the dataset – "
-                           "confirm the start date before relying on the position.")
-            run_every = refresh_controls("train")
+            tdays = days_map().get(train_no)
+            if tdays is not None and not runs_on(tdays, start_date):
+                st.warning(f"Train {train_no} normally runs on **{days_label(tdays)}** – it may not have "
+                           f"started on {start_date:%a %d %b}.")
+            run_every = refresh_controls("train", default_index=1)       # default 30 sec
 
             @st.fragment(run_every=run_every)
             def live_block():
-                now = dt.datetime.now(IST)
+                now = now_ist()
                 pos, is_live, live_json = None, False, None
                 if LIVE_ON:
                     try:
@@ -870,15 +940,16 @@ with tab_live:
 
                 badge = '<span class="badge live"><i></i>LIVE</span>' if is_live else \
                     '<span class="badge est">◐ Estimated from timetable – not GPS</span>'
+                dbadge = f'<span class="badge days">🗓️ {days_label(tdays)}</span>'
                 st.markdown(f'<div class="titlebar"><span class="num">{train_no}</span>'
-                            f'<span class="nm">{esc(train_name or "")}</span>{badge}</div>',
+                            f'<span class="nm">{esc(train_name or "")}</span>{badge}{dbadge}</div>',
                             unsafe_allow_html=True)
 
                 delay = (pos or {}).get("delay")
                 kpi_grid([("🛤️", "Route", f"{route['code'].iloc[0]} → {route['code'].iloc[-1]}"),
                           ("🚉", "Stops", len(route)),
                           ("📍", "Last / current", (pos or {}).get("last", "-")),
-                          ("⏭️", "Next station", (pos or {}).get("next", "-")),
+                          ("⏭️", "Next stop", (pos or {}).get("next", "-")),
                           ("⏱️", "Delay", delay if delay not in (None, "") else ("n/a" if not is_live else "On time")),
                           ("🔄", "Updated", now.strftime("%H:%M:%S"))])
 
@@ -896,23 +967,26 @@ with tab_live:
                     render_map(route, pos, marker_label=f"Train {train_no}")
                     missing = int(route["lat"].isna().sum())
                     if missing:
-                        st.caption(f"{missing} station(s) have no coordinates and are skipped on the map.")
+                        st.caption(f"{missing} station(s) have no coordinates and are skipped on the map. "
+                                   "Add them in station_overrides.csv.")
                 with v_route:
                     st.markdown(timeline_html(route, pos, now), unsafe_allow_html=True)
                 with v_table:
                     show = route.copy()
                     show["Sch. Arr"] = show["arr_dt"].apply(lambda x: x.strftime("%d-%b %H:%M") if pd.notna(x) else "-")
                     show["Sch. Dep"] = show["dep_dt"].apply(lambda x: x.strftime("%d-%b %H:%M") if pd.notna(x) else "-")
+                    show["Halt"] = [f"{int((d - a).total_seconds() // 60)} min" if pd.notna(a) and pd.notna(d) and d > a else "-"
+                                    for a, d in zip(show["arr_dt"], show["dep_dt"])]
                     show["Status"] = show["dep_dt"].apply(lambda x: "✅ Passed" if pd.notna(x) and x < now else "⏳ Upcoming")
                     if pos and pos.get("last") not in (None, "-"):
                         show.loc[show["station"] == pos["last"], "Status"] = "🚆 Here / last"
-                    cols = ["code", "station", "Sch. Arr", "Sch. Dep", "day", "Status"]
+                    cols = ["code", "station", "Sch. Arr", "Sch. Dep", "Halt", "day", "Status"]
                     for extra in ("actual_arrival", "actual_departure", "delay", "platform"):
                         if extra in show and show[extra].notna().any():
                             cols.append(extra)
                     st.dataframe(show[cols].rename(columns={"code": "Code", "station": "Station", "day": "Day"}),
                                  use_container_width=True, hide_index=True, height=520)
-                st.caption(f"Route source: {route_src}")
+                st.caption(f"Route source: {route_src} · showing stopping stations only")
                 if live_json is not None:
                     with st.expander("Raw live API response"):
                         st.json(live_json)
@@ -921,7 +995,7 @@ with tab_live:
 
 
 # ======================================================================================
-# TAB 2 - TRAINS BETWEEN STATIONS (day-aware)
+# TAB 2 - TRAINS BETWEEN STATIONS (stops only, day-aware)
 # ======================================================================================
 with tab_between:
     try:
@@ -931,72 +1005,52 @@ with tab_between:
         st.error(f"Station master unavailable: {e}")
     if opts:
         with st.form("between_form", border=False):
-            c1, c2, c3, c4 = st.columns([2.3, 2.3, 1.3, 1.2], vertical_alignment="bottom")
-            src = c1.selectbox("From station", opts, index=None, placeholder="Type code or name, e.g. NDLS")
-            dst = c2.selectbox("To station", opts, index=None, placeholder="Type code or name, e.g. LKO")
-            jdate = c3.date_input("Journey date", value=now_ist.date(), format="DD/MM/YYYY")
+            c1, c2, c3, c4 = st.columns([2.4, 2.4, 1.3, 1.2], vertical_alignment="bottom")
+            src = c1.selectbox("From station", opts, index=None, placeholder="Type code or name, e.g. MMCT")
+            dst = c2.selectbox("To station", opts, index=None, placeholder="Type code or name, e.g. NDLS")
+            jdate = c3.date_input("Journey date", value=now_ist().date(), format="DD-MM-YYYY")
             find = c4.form_submit_button("🔍 Find trains", use_container_width=True)
         if find:
-            st.session_state["btw"] = (src, dst, jdate)
-        sel = st.session_state.get("btw")
-        if sel and sel[0] and sel[1]:
-            src, dst, jdate = sel
-            a, b = src.split(" – ")[0], dst.split(" – ")[0]
+            st.session_state["bw"] = (src, dst, jdate)
+        bw = st.session_state.get("bw")
+        if bw and bw[0] and bw[1]:
+            a, b = bw[0].split(" – ")[0], bw[1].split(" – ")[0]
+            jd = bw[2]
             if a == b:
                 st.warning("From and To must be different.")
             else:
-                sch = load_schedules()
-                x = sch[sch["station_code"] == a][["train_number", "train_name", "departure", "arrival", "day", "id"]]
-                y = sch[sch["station_code"] == b][["train_number", "arrival", "day", "id"]]
+                s = load_schedules()
+                s = s[s["is_halt"]]
+                x = s[s["station_code"] == a][["train_number", "train_name", "departure", "day", "id"]]
+                y = s[s["station_code"] == b][["train_number", "arrival", "id"]]
                 m = x.merge(y, on="train_number", suffixes=("_a", "_b"))
-                m = m[m["id_a"] < m["id_b"]].drop_duplicates("train_number").copy()
+                m = m[m["id_a"] < m["id_b"]].drop_duplicates("train_number")
+                dm = days_map()
+                m["days"] = m["train_number"].map(dm)
+                # origin date = journey date - (day at boarding station - 1)
+                m["runs"] = [runs_on(d, jd - dt.timedelta(days=journey_day(dy) - 1))
+                             for d, dy in zip(m["days"], m["day"])]
+                m = m[m["runs"]]
                 if m.empty:
-                    empty_state("🔀", "No direct trains found", f"No direct train from {a} to {b} in the open timetable.")
+                    empty_state("🔀", "No direct trains found", f"No direct train from {a} to {b} on {jd:%a %d %b}.")
                 else:
-                    dmap = days_map()
-                    m["days"] = m["train_number"].map(dmap)
-                    m["dep_a"] = m["departure"].where(m["departure"].apply(parse_hm).notna(), m["arrival_a"])
-                    m["jd_a"] = m["day_a"].apply(journey_day)
-                    m["jd_b"] = m["day_b"].apply(journey_day)
-                    # Train must start from origin on (journey date - (day at From - 1))
-                    m["origin_date"] = m["jd_a"].apply(lambda d: jdate - dt.timedelta(days=d - 1))
-                    m["runs"] = [runs_on(d, o) for d, o in zip(m["days"], m["origin_date"])]
-                    # Run-days as seen AT the From station (shifted by journey day)
-                    m["days_at_from"] = [None if d is None else frozenset((x_ + j - 1) % 7 for x_ in d)
-                                         for d, j in zip(m["days"], m["jd_a"])]
-                    m["Runs on (at From)"] = m["days_at_from"].apply(days_label)
-                    m["Frequency"] = [days_label(d) if d is not None else (freq_hint(n) or "❔")
-                                      for d, n in zip(m["days"], m["train_name"])]
-                    m["Arr day"] = (m["jd_b"] - m["jd_a"]).apply(lambda k: "Same day" if k <= 0 else f"+{k} day")
-                    m[f"Runs {jdate:%a %d-%b}"] = m["runs"].map({True: "✅ Yes", False: "❌ No"}).fillna("❔ Unknown")
-                    m["dep_min"] = m["dep_a"].apply(parse_hm)
+                    m["dep_min"] = m["departure"].apply(parse_hm)
                     m = m.sort_values("dep_min")
-
-                    f1, f2 = st.columns([2, 4])
-                    only = f1.toggle(f"Only trains running on {jdate:%a, %d %b}", value=True, key="btw_only")
-                    show = m[m["runs"] != False] if only else m  # noqa: E712  (keeps unknown)
-                    n_yes = int((m["runs"] == True).sum())  # noqa: E712
-                    n_unk = int(m["runs"].isna().sum())
-                    kpi_grid([("🚆", "Direct trains (all days)", len(m)),
-                              ("📅", f"Running {jdate:%a %d-%b}", n_yes),
-                              ("❔", "Days unknown", n_unk),
-                              ("🛤️", "Route", f"{a} → {b}")])
-                    out = show.rename(columns={"train_number": "Train No", "train_name": "Train Name",
-                                               "dep_a": f"Dep {a}", "arrival_b": f"Arr {b}"})
-                    st.dataframe(out[["Train No", "Train Name", f"Dep {a}", f"Arr {b}", "Arr day",
-                                      "Runs on (at From)", f"Runs {jdate:%a %d-%b}"]],
+                    kpi_grid([("🚆", "Direct trains", len(m)), ("🟢", "From", a), ("🏁", "To", b),
+                              ("🗓️", "Date", f"{jd:%a %d %b}"), ("🌅", "First departure", m["departure"].iloc[0])])
+                    out = m.assign(Runs=m["days"].map(days_label)).rename(
+                        columns={"train_number": "Train No", "train_name": "Train Name",
+                                 "departure": f"Dep {a}", "arrival": f"Arr {b}"})
+                    st.dataframe(out[["Train No", "Train Name", f"Dep {a}", f"Arr {b}", "Runs"]],
                                  use_container_width=True, hide_index=True, height=480)
-                    if n_unk:
-                        st.caption(f"❔ {n_unk} train(s) have no running-day data in the open dataset – they are kept "
-                                   "in the list. Add them to train_running_days.csv to fix (see About tab).")
-                    st.caption("'Runs on (at From)' is adjusted for trains that reach this station on day 2/3 of their journey. "
+                    st.caption("Tip: copy a train number into the Live Train tab to track it. "
                                "Source: DataMeet open timetable (may be outdated).")
         else:
-            empty_state("🔀", "Plan your rail trip", "Pick two stations and a date to see the direct trains running that day.")
+            empty_state("🔀", "Plan your rail trip", "Pick two stations and a date to see every direct train.")
 
 
 # ======================================================================================
-# TAB 3 - STATION BOARD (day-aware)
+# TAB 3 - STATION BOARD (stops only, day-aware, auto-updating)
 # ======================================================================================
 with tab_board:
     try:
@@ -1004,75 +1058,54 @@ with tab_board:
     except Exception:
         opts_b = []
     if opts_b:
-        c1, c2, c3 = st.columns([3, 1.3, 1.3], vertical_alignment="bottom")
-        stn = c1.selectbox("Station", opts_b, index=None, placeholder="Type code or name, e.g. CSMT", key="board_stn")
+        c1, c2 = st.columns([3, 1.4], vertical_alignment="bottom")
+        stn = c1.selectbox("Station", opts_b, index=None, placeholder="Type code or name, e.g. MMCT", key="board_stn")
         window = c2.selectbox("Show next", [2, 4, 8, 24], index=1, format_func=lambda h: f"{h} hours")
-        unk_mode = c3.selectbox("Unknown-day trains", ["Show (flagged)", "Hide"], index=0)
         if not stn:
-            empty_state("🏟️", "Station departure board", "Choose a station to see trains actually running in the coming hours.")
+            empty_state("🏟️", "Station departure board", "Choose a station to see trains stopping in the coming hours.")
         else:
             code = stn.split(" – ")[0]
-            sdf = load_schedules()
-            bd = sdf[sdf["station_code"] == code].copy()
-            if bd.empty:
-                st.info("No scheduled trains for this station in the open timetable.")
-            else:
-                dmap = days_map()
-                bd["t"] = bd["departure"].apply(parse_hm)
-                bd["t"] = bd["t"].fillna(bd["arrival"].apply(parse_hm))
-                bd = bd.dropna(subset=["t"])
-                bd["jd"] = bd["day"].apply(journey_day)
-                bd["days"] = bd["train_number"].map(dmap)
-                now_naive = now_ist.replace(tzinfo=None)
-                rows = []
-                for _, r in bd.iterrows():
-                    for off in (-1, 0, 1):            # yesterday-late, today, tomorrow-early candidates
-                        sdate = now_ist.date() + dt.timedelta(days=off)
-                        at = dt.datetime.combine(sdate, dt.time()) + dt.timedelta(minutes=int(r["t"]))
-                        mins = (at - now_naive).total_seconds() / 60
-                        if not (0 <= mins <= window * 60):
-                            continue
-                        origin = sdate - dt.timedelta(days=int(r["jd"]) - 1)
-                        ok = runs_on(r["days"], origin)
-                        if ok is False:
-                            continue
-                        if ok is None and unk_mode == "Hide":
-                            continue
-                        rows.append({"Train No": r["train_number"], "Train Name": r["train_name"],
-                                     "Arr": r["arrival"], "Dep": r["departure"],
-                                     "Date": at.strftime("%a %d-%b"),
-                                     "Runs on": days_label(r["days"]) if r["days"] is not None
-                                     else f"❔ {freq_hint(r['train_name']) or 'Not available'}",
-                                     "Day of journey": int(r["jd"]),
-                                     "Due in": f"{int(mins)} min", "_m": mins,
-                                     "Check": "✅ Confirmed" if ok else "⚠️ Verify days"})
-                up = pd.DataFrame(rows)
-                if not up.empty:
-                    up = up.sort_values("_m").drop_duplicates("Train No")
-                today_cnt = 0
-                for _, r in bd.drop_duplicates("train_number").iterrows():
-                    if runs_on(r["days"], now_ist.date() - dt.timedelta(days=int(r["jd"]) - 1)):
-                        today_cnt += 1
+
+            @st.fragment(run_every=60)
+            def board_block():
+                now = now_ist()
+                sdf = load_schedules()
+                b = sdf[(sdf["station_code"] == code) & (sdf["is_halt"])].copy()
+                if b.empty:
+                    st.info("No scheduled trains stop at this station in the open timetable.")
+                    return
+                b["t"] = b["departure"].apply(parse_hm)
+                b["t"] = b["t"].fillna(b["arrival"].apply(parse_hm))
+                b = b.dropna(subset=["t"])
+                nowm = now.hour * 60 + now.minute
+                b["in_min"] = (b["t"] - nowm) % 1440
+                b["cal_date"] = [now.date() + dt.timedelta(days=int((nowm + im) // 1440)) for im in b["in_min"]]
+                dm = days_map()
+                b["days"] = b["train_number"].map(dm)
+                b["runs"] = [runs_on(d, cd - dt.timedelta(days=journey_day(dy) - 1))
+                             for d, cd, dy in zip(b["days"], b["cal_date"], b["day"])]
+                up = b[(b["in_min"] <= window * 60) & b["runs"]].sort_values("in_min").drop_duplicates("train_number")
                 stations = load_stations()
                 stn_row = stations.loc[code] if code in stations.index else None
-                kpi_grid([("🏟️", "Station", code),
-                          ("🚆", "Trains (all days)", bd["train_number"].nunique()),
-                          ("📅", f"Confirmed today ({now_ist:%a})", today_cnt),
+                kpi_grid([("🏟️", "Station", code), ("🚆", "Trains stopping", b["train_number"].nunique()),
                           ("⏳", f"Next {window} h", len(up)),
-                          ("🕒", "Next train in", up["Due in"].iloc[0] if len(up) else "-")])
-                l, r_ = st.columns([1.7, 1])
+                          ("🕒", "Next train in", f"{int(up['in_min'].iloc[0])} min" if len(up) else "-"),
+                          ("🔄", "Updated", now.strftime("%H:%M:%S"))])
+                l, r_ = st.columns([1.6, 1])
                 with l:
-                    if up.empty:
-                        empty_state("🕊️", "No trains due", f"No running trains found at {code} in the next {window} hours.")
-                    else:
-                        st.dataframe(up[["Train No", "Train Name", "Date", "Arr", "Dep", "Due in", "Runs on", "Check"]],
-                                     use_container_width=True, hide_index=True, height=460)
+                    out = up.assign(**{"Due in": up["in_min"].astype(int).astype(str) + " min",
+                                       "Runs": up["days"].map(days_label)}).rename(
+                        columns={"train_number": "Train No", "train_name": "Train Name",
+                                 "arrival": "Arr", "departure": "Dep"})
+                    st.dataframe(out[["Train No", "Train Name", "Arr", "Dep", "Due in", "Runs"]],
+                                 use_container_width=True, hide_index=True, height=460)
                 with r_:
                     if stn_row is not None:
                         render_map(None, {"lat": stn_row["lat"], "lon": stn_row["lon"],
                                           "status": str(stn_row["stn_name"])}, marker_label=code, height=460)
-                st.caption("Running days are checked against the train's start date from origin (a train on day 2 "
-                           "of its journey started yesterday). ⚠️ = running days missing in dataset. Scheduled, not live.")
+                st.caption("Scheduled times from the open timetable (not live) · board refreshes every minute.")
+
+            board_block()
 
 
 # ======================================================================================
@@ -1137,7 +1170,7 @@ with tab_bus:
         if not stop:
             empty_state("🚏", "Live bus departures", "Enter a UPSRTC stop to see upcoming buses in real time.")
         else:
-            bus_every = refresh_controls("dep")
+            bus_every = refresh_controls("dep", default_index=1)
 
             @st.fragment(run_every=bus_every)
             def dep_block():
@@ -1146,7 +1179,7 @@ with tab_bus:
                 except Exception as e:
                     st.error(f"Departures call failed: {e}")
                     return
-                st.caption(f"Updated {dt.datetime.now(IST):%H:%M:%S} IST · source: reclaim.city transit API")
+                st.caption(f"Updated {now_ist():%H:%M:%S} IST · source: reclaim.city transit API")
                 json_to_table_and_map(data, stop)
 
             dep_block()
@@ -1156,7 +1189,7 @@ with tab_bus:
             c1, c2, c3, c4 = st.columns([2, 2, 1, 1.2], vertical_alignment="bottom")
             src_b = c1.text_input("From", placeholder="e.g. Lucknow")
             dst_b = c2.text_input("To", placeholder="e.g. Ayodhya")
-            t_b = c3.time_input("Time", value=now_ist.time().replace(second=0, microsecond=0))
+            t_b = c3.time_input("Time", value=now_ist().time().replace(second=0, microsecond=0))
             plan = c4.form_submit_button("🧭 Find buses", use_container_width=True)
         if plan and src_b and dst_b:
             try:
@@ -1180,7 +1213,7 @@ with tab_bus:
                         "<code>BUS_LIVE_URL</code> in secrets if you have an authorised endpoint.")
             st.link_button("🚌 Open UPSRTC Margdarshi – Track My Bus", MARGDARSHI_URL, use_container_width=True)
         elif bus_no:
-            bus_every2 = refresh_controls("busno")
+            bus_every2 = refresh_controls("busno", default_index=0)
 
             @st.fragment(run_every=bus_every2)
             def bus_live_block():
@@ -1195,7 +1228,8 @@ with tab_bus:
                 loc = deep_find(data, ("location", "address", "landmark", "place", "nearest"))
                 ts = deep_find(data, ("timestamp", "time", "gps_time", "last_updated", "updated_at"))
                 kpi_grid([("🚌", "Bus", bus_no), ("💨", "Speed", f"{speed} km/h" if speed is not None else "-"),
-                          ("📍", "Near", loc or "-"), ("🛰️", "Last GPS ping", ts or "-")])
+                          ("📍", "Near", loc or "-"), ("🛰️", "Last GPS ping", ts or "-"),
+                          ("🔄", "Updated", now_ist().strftime("%H:%M:%S"))])
                 if lat is not None and lon is not None:
                     vm, vd = st.tabs(["🗺️ Map view", "📋 Details"])
                     with vm:
@@ -1219,14 +1253,14 @@ with tab_about:
     st.markdown(
         f"""
 <div class="rail">
-  <h2 style="margin:0 0 6px 0">ℹ️ About RailRoad Pulse</h2>
-  <p>RailRoad Pulse is a live transit tracker for India: track any Indian Railways train and UP Roadways (UPSRTC)
+  <h2 style="margin:0 0 6px 0">ℹ️ About {APP_NAME}</h2>
+  <p>{APP_NAME} is a live transit tracker for India: track any Indian Railways train and UP Roadways (UPSRTC)
   buses with route timelines and interactive maps, find direct trains between stations for a chosen date,
-  and see a station board that respects each train's running days.</p>
+  and see a station board that respects each train's running days. Only stations where a train stops are shown.</p>
 </div>
 <div class="kgrid">
   <div class="kpi"><div class="ic">🚆</div><div class="l">Live Train</div><div class="v">Map · Timeline · Table</div></div>
-  <div class="kpi"><div class="ic">🔀</div><div class="l">Between Stations</div><div class="v">Date & day aware</div></div>
+  <div class="kpi"><div class="ic">🔀</div><div class="l">Between Stations</div><div class="v">Date &amp; day aware</div></div>
   <div class="kpi"><div class="ic">🏟️</div><div class="l">Station Board</div><div class="v">Next 2–24 hours</div></div>
   <div class="kpi"><div class="ic">🚌</div><div class="l">UP Roadways</div><div class="v">Departures · Planner</div></div>
 </div>
@@ -1236,24 +1270,25 @@ with tab_about:
         st.markdown("#### 📡 Data sources")
         st.markdown(
             f"- **Live train position:** {'configured train API ✅' if LIVE_ON else 'not configured – timetable estimate shown'}\n"
-            "- **Stations, timetable, running days:** DataMeet Indian Railways open data (CC0)\n"
-            "- **Running-day corrections:** optional `train_running_days.csv`\n"
+            "- **Stations, timetable:** DataMeet Indian Railways open data (CC0), with renamed station codes updated "
+            "(e.g. BCT → **MMCT** Mumbai Central)\n"
+            "- **Corrections:** optional `station_overrides.csv` and `train_running_days.csv`\n"
             "- **UPSRTC buses:** reclaim.city transit API and UPSRTC Margdarshi")
         st.markdown("#### 🗓️ How running days work")
         st.markdown(
             "A train's running days are the days it **leaves its origin**. If a train reaches a station on day 2 of "
-            "its journey, it appears there one day later. The Station Board and Between Stations tabs apply this "
-            "shift, so weekly and bi-weekly trains only show on the correct dates.")
+            "its journey, it appears there one day later. The Station Board and Between Stations tabs apply this shift.")
     with c2:
-        st.markdown("#### 🛠️ Fix missing running days")
-        st.markdown("Create **train_running_days.csv** next to `app.py`:")
-        st.code("train_number,days\n14314,Thu\n14313,Fri\n12951,Daily\n22221,Mon Thu Sat", language="text")
-        ov = load_days_override()
-        st.caption(f"Overrides loaded: {len(ov)}")
+        st.markdown("#### 🛠️ Fix a station or running days")
+        st.markdown("**station_overrides.csv** next to `app.py`:")
+        st.code("code,name,state,lat,lon\nMMCT,Mumbai Central,Maharashtra,18.9696,72.8194", language="text")
+        st.markdown("**train_running_days.csv** next to `app.py`:")
+        st.code("train_number,days\n14314,Thu\n12951,Daily\n22221,Mon Thu Sat", language="text")
+        st.caption(f"Running-day overrides loaded: {len(load_days_override())}")
         st.markdown("#### ⚠️ Disclaimer")
         st.markdown("Positions marked *estimated* are timetable-based, not GPS. Open timetable data may be outdated. "
                     "Always confirm with official Indian Railways / UPSRTC sources before travel.")
-    st.caption(f"Version 2.1 · Developed by {BRAND}")
+    st.caption(f"Version {APP_VERSION} · Developed by {BRAND}")
 
 
 # ======================================================================================
@@ -1267,8 +1302,7 @@ def get_secret(section, key, default=""):
 
 
 def log(msg):
-    """Printed to the PowerShell window (local) or 'Manage app > Logs' (Streamlit Cloud)."""
-    print(f"[{dt.datetime.now(IST):%Y-%m-%d %H:%M:%S} IST] {msg}", flush=True)
+    print(f"[{now_ist():%Y-%m-%d %H:%M:%S} IST] {msg}", flush=True)
 
 
 def valid_email(x):
@@ -1334,9 +1368,8 @@ def email_enquiry(rec):
 
 
 def submit_enquiry(rec):
-    """Deliver to e-mail + Google Sheet + CSV. Succeeds if at least one channel worked."""
     rec = {k: (v.strip() if isinstance(v, str) else v) for k, v in rec.items()}
-    rec["submitted_at"] = dt.datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
+    rec["submitted_at"] = now_ist().strftime("%Y-%m-%d %H:%M:%S")
     delivered = []
     for name, fn in (("email", email_enquiry), ("google_sheet", save_google_sheet)):
         try:
@@ -1360,16 +1393,17 @@ with tab_contact:
     l, r_ = st.columns([1.5, 1], gap="large")
     with l:
         st.markdown('<div class="rail"><h2 style="margin:0">✉️ Get in touch</h2>'
-                    '<p style="margin:6px 0 0 0">Feedback, a wrong schedule, a feature idea or a custom tracking '
-                    'solution? We usually reply within one working day.</p></div>', unsafe_allow_html=True)
+                    '<p style="margin:6px 0 0 0">Feedback, a wrong station or schedule, a feature idea or a custom '
+                    'tracking solution? We usually reply within one working day.</p></div>', unsafe_allow_html=True)
         with st.form("contact_form", clear_on_submit=True, border=False):
             c1, c2 = st.columns(2)
             nm = c1.text_input("Full name *")
             em = c2.text_input("E-mail *")
             org = c1.text_input("Organisation")
             ph = c2.text_input("Phone / WhatsApp")
-            topic = st.selectbox("Topic", ["Feedback", "Wrong schedule / running days", "Bus tracking",
-                                           "Feature request", "Custom tracking solution", "Partnership", "Other"])
+            topic = st.selectbox("Topic", ["Feedback", "Wrong station code / name", "Wrong schedule / running days",
+                                           "Bus tracking", "Feature request", "Custom tracking solution",
+                                           "Partnership", "Other"])
             mode = st.radio("How should we reach you?", ["E-mail", "Phone call", "WhatsApp"], horizontal=True)
             msg = st.text_area("Message *", height=130, placeholder="e.g. Train 14314 runs only on Thursday…")
             sent = st.form_submit_button("🚀 Send message", use_container_width=True)
