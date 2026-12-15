@@ -4,6 +4,11 @@ Trains (all India) + UP Roadways (UPSRTC) buses  |  Streamlit app  |  A Camel NB
 
 Tabs : Live Train | Trains Between Stations | Station Board | UP Roadways Bus | About | Contact
 
+v2.4 header
+  * Active tab is a solid white pill with green text + underline; current page strip under the clock.
+  * Page navigation (Live Train, Between Stations, Station Board, UP Bus, About, Contact) sits INSIDE
+    the header on the top-right, aligned with the title. Phones: it drops under the title and wraps.
+  * Live clock bar stays below the header (ticks every second).
 v2.2 fixes
   1. Current station codes  - old open-data codes replaced (BCT -> MMCT Mumbai Central, CSTM -> CSMT,
                               ALD -> PRYJ, MGS -> DDU, HBJ -> RKMP ...) + optional station_overrides.csv
@@ -51,7 +56,7 @@ MARGDARSHI_URL = "https://margdarshi.upsrtcvlt.com/"
 # ---------- Company / contact details (same as Camel NBFC Analytics website) ----------
 BRAND = "Camel NBFC Analytics"
 APP_NAME = "RailRoad Pulse"
-APP_VERSION = "2.2"
+APP_VERSION = "2.4"
 TAGLINE = "Risk analytics solutions for NBFCs, MFIs & HFCs"
 CONTACT_EMAIL = "camelnbfcanalytics@gmail.com"
 NOTIFY_EMAIL = "camelnbfcanalytics@gmail.com"
@@ -107,35 +112,106 @@ html, body, [class*="css"], .stApp {font-family:'Poppins', sans-serif;}
 header[data-testid="stHeader"]{background:transparent;}
 .block-container{max-width:100% !important; padding:0.8rem 2.2rem 1rem 2.2rem;}
 
-/* ---------- hero ---------- */
-.hero{position:relative; overflow:hidden; border-radius:22px; padding:26px 30px 30px 30px;
-  background:linear-gradient(120deg,#0b6b3a 0%,#14a35c 55%,#5fdc97 100%); color:#fff;
-  box-shadow:0 18px 40px -18px rgba(11,107,58,.55); margin-bottom:6px;}
-.hero h1{margin:0; font-size:2.1rem; font-weight:800; letter-spacing:-.5px; color:#fff;}
-.hero p{margin:6px 0 0 0; opacity:.92; font-size:.98rem;}
-.hero .chips{margin-top:14px; display:flex; gap:8px; flex-wrap:wrap;}
-.hero .chip{background:rgba(255,255,255,.18); border:1px solid rgba(255,255,255,.35);
-  padding:5px 12px; border-radius:30px; font-size:.8rem; backdrop-filter:blur(6px);}
-.hero .brand{display:inline-flex; align-items:center; gap:8px; background:rgba(255,255,255,.95); color:#0b6b3a;
-  padding:4px 14px 4px 5px; border-radius:30px; font-size:.78rem; font-weight:700; margin-bottom:10px;}
-.hero .brand .lg{width:24px; height:24px; border-radius:50%; background:#e9fbf1; display:flex; align-items:center; justify-content:center;}
-.hero .track{position:absolute; left:0; right:0; bottom:0; height:6px;
-  background:repeating-linear-gradient(90deg,rgba(255,255,255,.55) 0 18px,transparent 18px 30px);
-  animation:rail 1.4s linear infinite;}
-@keyframes rail{from{background-position:0 0} to{background-position:30px 0}}
-.hero .loco{position:absolute; bottom:4px; font-size:1.5rem; animation:run 14s linear infinite;}
-@keyframes run{from{left:-40px} to{left:100%}}
+/* =========================== HEADER (hero) =========================== */
+.st-key-hero{position:relative; overflow:hidden; border-radius:26px; padding:22px 28px 54px 28px !important;
+  background:radial-gradient(560px 280px at 100% -10%, rgba(255,255,255,.30) 0%, transparent 60%),
+             radial-gradient(460px 240px at -5% 120%, rgba(4,60,32,.55) 0%, transparent 70%),
+             linear-gradient(120deg,#0a5f34 0%,#11914f 45%,#19b866 75%,#5fdc97 100%);
+  box-shadow:0 24px 48px -22px rgba(11,107,58,.65); margin-bottom:12px; color:#fff;}
+.st-key-hero:before{content:""; position:absolute; width:340px; height:340px; right:-90px; bottom:-170px;
+  border-radius:50%; border:44px solid rgba(255,255,255,.07); pointer-events:none;}
+.st-key-hero:after{content:""; position:absolute; width:180px; height:180px; left:38%; top:-110px;
+  border-radius:50%; background:rgba(255,255,255,.06); pointer-events:none;}
+.st-key-hero [data-testid="stMarkdownContainer"] *{color:inherit;}
+.st-key-hero [data-testid="stHorizontalBlock"]{align-items:flex-start;}
+.st-key-hero [data-testid="stColumn"]{min-width:0;}
 
-/* ---------- live clock bar (auto-updates) ---------- */
-.clockbar{display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;
+/* left : brand + title */
+.st-key-hero .hx-brand{display:inline-flex; align-items:center; gap:8px; background:rgba(255,255,255,.96);
+  color:#0b6b3a; padding:4px 14px 4px 5px; border-radius:30px; font-size:.78rem; font-weight:700;
+  box-shadow:0 6px 14px -8px rgba(0,0,0,.35);}
+.st-key-hero .hx-brand .lg{width:24px; height:24px; border-radius:50%; background:#e9fbf1; display:flex;
+  align-items:center; justify-content:center;}
+.st-key-hero .hx-title{margin:12px 0 0 0; font-size:2.3rem; font-weight:800; letter-spacing:-.6px; line-height:1.12;}
+.st-key-hero .hx-title span{background:linear-gradient(90deg,#ffffff,#d9ffe9); -webkit-background-clip:text;
+  background-clip:text; -webkit-text-fill-color:transparent;}
+.st-key-hero .hx-sub{margin:8px 0 0 0; opacity:.93; font-size:1rem; max-width:720px;}
+.st-key-hero .hx-chips{margin-top:14px; display:flex; gap:8px; flex-wrap:wrap;}
+.st-key-hero .hx-chip{background:rgba(255,255,255,.16); border:1px solid rgba(255,255,255,.38);
+  padding:5px 12px; border-radius:30px; font-size:.78rem; font-weight:600; backdrop-filter:blur(6px);
+  transition:background .2s ease, transform .2s ease;}
+.st-key-hero .hx-chip:hover{background:rgba(255,255,255,.28); transform:translateY(-2px);}
+
+/* right : page navigation (top-right inside header) */
+.st-key-hero .hnav-label{display:flex; justify-content:flex-end; align-items:center; gap:8px; font-size:.68rem;
+  font-weight:800; letter-spacing:.14em; text-transform:uppercase; opacity:.9; margin:4px 2px 8px 0;}
+.st-key-hero .hnav-label i{width:7px; height:7px; border-radius:50%; background:#c9ffe0; display:inline-block;
+  animation:pulseW 1.4s infinite;}
+.st-key-navbar{background:rgba(6,48,26,.30); border:1px solid rgba(255,255,255,.28); border-radius:20px;
+  padding:7px !important; backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px);
+  box-shadow:0 16px 32px -18px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.22);}
+.st-key-navbar [data-testid="stHorizontalBlock"]{flex-wrap:wrap !important; gap:6px !important; justify-content:flex-end;}
+.st-key-navbar [data-testid="stColumn"]{flex:1 1 auto !important; width:auto !important; min-width:0 !important;}
+.st-key-navbar .stButton>button{width:100%; height:44px; padding:0 14px; border-radius:14px; white-space:nowrap;
+  background:transparent !important; border:1px solid transparent !important; box-shadow:none !important;
+  transform:none; position:relative; transition:background .2s ease, transform .15s ease, border-color .2s ease;}
+.st-key-navbar .stButton>button p{color:rgba(255,255,255,.92) !important; font-weight:600 !important; font-size:.86rem;}
+.st-key-navbar .stButton>button:hover{background:rgba(255,255,255,.14) !important;
+  border-color:rgba(255,255,255,.30) !important; transform:translateY(-2px);}
+.st-key-navbar .stButton>button:focus:not(:active){box-shadow:none !important;}
+/* ACTIVE tab : solid white pill, green text, glow + underline dot */
+.st-key-navbar .stButton>button[kind="primary"],
+.st-key-navbar .stButton>button[data-testid="stBaseButton-primary"]{
+  background:linear-gradient(180deg,#ffffff 0%,#eafff2 100%) !important; border-color:#ffffff !important;
+  box-shadow:0 10px 22px -8px rgba(0,0,0,.45), 0 0 0 3px rgba(201,255,224,.45) !important;
+  transform:translateY(-1px);}
+.st-key-navbar .stButton>button[kind="primary"] p,
+.st-key-navbar .stButton>button[data-testid="stBaseButton-primary"] p{color:#0a5f34 !important; font-weight:800 !important;}
+.st-key-navbar .stButton>button[kind="primary"]:after,
+.st-key-navbar .stButton>button[data-testid="stBaseButton-primary"]:after{content:""; position:absolute; left:50%;
+  bottom:5px; width:22px; height:3px; margin-left:-11px; border-radius:3px;
+  background:linear-gradient(90deg,#0b6b3a,#14a35c);}
+
+/* current-page strip under the clock */
+.pagehead{display:flex; align-items:center; gap:14px; background:var(--card); border:1px solid var(--line);
+  border-left:6px solid var(--g2); border-radius:16px; padding:12px 18px; margin:0 0 14px 0;
+  box-shadow:0 10px 26px -20px rgba(13,43,28,.6);}
+.pagehead .pi{width:44px; height:44px; border-radius:12px; display:flex; align-items:center; justify-content:center;
+  font-size:1.35rem; background:linear-gradient(135deg,#e9fbf1,#c9f3da); flex-shrink:0;}
+.pagehead .pt{font-size:1.12rem; font-weight:800; color:var(--ink); line-height:1.2;}
+.pagehead .pd{font-size:.83rem; color:var(--muted);}
+.pagehead .crumb{margin-left:auto; font-size:.72rem; font-weight:700; color:var(--g1); background:var(--mint);
+  padding:4px 12px; border-radius:20px; white-space:nowrap;}
+
+/* bottom : moving train on rail - pinned to the header's bottom edge (never clipped) */
+.st-key-herotrack{position:absolute !important; left:0 !important; right:0 !important; bottom:0 !important;
+  width:auto !important; height:44px; overflow:hidden; z-index:2; pointer-events:none; gap:0 !important;}
+.st-key-herotrack [data-testid="stElementContainer"], .st-key-herotrack [data-testid="stMarkdown"],
+.st-key-herotrack [data-testid="stMarkdownContainer"]{margin:0 !important; padding:0 !important; height:44px;}
+.st-key-hero .htrack{position:relative; height:44px; margin:0; overflow:hidden;}
+.st-key-hero .htrack:before{content:""; position:absolute; left:0; right:0; bottom:9px; height:2px;
+  background:rgba(255,255,255,.35);}
+.st-key-hero .htrack:after{content:""; position:absolute; left:0; right:0; bottom:0; height:6px;
+  background:repeating-linear-gradient(90deg,rgba(255,255,255,.6) 0 18px,transparent 18px 30px);
+  animation:rail 1.4s linear infinite;}
+.st-key-hero .hloco{position:absolute; bottom:10px; font-size:1.6rem; line-height:1.15;
+  filter:drop-shadow(0 4px 6px rgba(0,0,0,.3)); animation:run 16s linear infinite;}
+@keyframes rail{from{background-position:0 0} to{background-position:30px 0}}
+@keyframes run{from{left:-50px} to{left:100%}}
+@keyframes pulseW{0%{box-shadow:0 0 0 0 rgba(201,255,224,.8)} 100%{box-shadow:0 0 0 9px rgba(201,255,224,0)}}
+
+/* ---------- live clock bar (below header, auto-updates) ---------- */
+.clockbar{display:flex; justify-content:space-between; overflow:hidden; align-items:center; flex-wrap:wrap; gap:10px;
   background:#ffffffcc; border:1px solid var(--line); border-radius:16px; padding:10px 18px; margin-bottom:12px;
   box-shadow:0 8px 24px -18px rgba(13,43,28,.45);}
 .clockbar .t{font-size:1.45rem; font-weight:800; color:var(--g1); font-variant-numeric:tabular-nums;}
 .clockbar .d{font-size:.85rem; color:var(--muted); font-weight:600;}
 .clockbar .live{display:inline-flex; align-items:center; gap:6px; font-size:.75rem; font-weight:700; color:var(--g1);}
 .clockbar .live i{width:8px; height:8px; border-radius:50%; background:#14a35c; display:inline-block; animation:pulse 1.2s infinite;}
+.clockbar .feed{font-size:.75rem; font-weight:700; padding:4px 11px; border-radius:20px; background:#e6fff0; color:#0b6b3a;}
+.clockbar .feed.est{background:#fff6e5; color:#8a5a00;}
 
-/* ---------- tabs as app navigation ---------- */
+/* ---------- inner tabs (map / timeline / table, bus sub-pages) ---------- */
 .stTabs [data-baseweb="tab-list"]{gap:10px; background:#ffffffcc; padding:8px; border-radius:18px;
   border:1px solid var(--line); box-shadow:0 8px 24px -16px rgba(13,43,28,.35); flex-wrap:wrap;}
 .stTabs [data-baseweb="tab"]{height:48px; padding:0 22px; border-radius:13px; font-weight:600;
@@ -231,9 +307,23 @@ label p{font-weight:600 !important; color:var(--ink) !important;}
 .footer p{margin:0 0 4px 0;}
 
 /* ---------- responsive ---------- */
+@media (max-width: 1100px){
+  .st-key-hero .hx-title{font-size:1.95rem;}
+  .st-key-navbar .stButton>button{padding:0 10px; height:40px;}
+  .st-key-navbar .stButton>button p{font-size:.8rem;}
+}
 @media (max-width: 768px){
   .block-container{padding:0.5rem 0.8rem;}
-  .hero{padding:20px 18px 26px 18px;} .hero h1{font-size:1.45rem;}
+  .st-key-hero{padding:18px 16px 0 16px !important; border-radius:18px;}
+  .st-key-hero .hx-title{font-size:1.5rem;}
+  .st-key-hero .hx-sub{font-size:.9rem;}
+  .st-key-hero{padding:16px 14px 52px 14px !important;}
+  .st-key-hero .hnav-label{justify-content:flex-start; margin-top:8px;}
+  .st-key-navbar [data-testid="stColumn"]{flex:1 1 calc(50% - 6px) !important; min-width:calc(50% - 6px) !important;}
+  .st-key-navbar .stButton>button{height:40px;}
+  .pagehead .crumb{display:none;}
+  .clockbar .t{font-size:1.2rem;}
+  .st-key-hero .htrack{margin:0 -16px;}
   .stTabs [data-baseweb="tab"]{height:42px; padding:0 12px; font-size:.85rem;}
   .kgrid{grid-template-columns:repeat(2,1fr);}
   .footer .fgrid{grid-template-columns:1fr;}
@@ -242,7 +332,8 @@ label p{font-weight:600 !important; color:var(--ink) !important;}
 @media (prefers-color-scheme: dark){
   :root{--card:#13221a; --ink:#e7f7ee; --muted:#9dbcaa; --line:#24402f; --mint:#173326;}
   .stApp{background:#0c1712;}
-  .stTabs [data-baseweb="tab-list"], .rail, .tl, .empty, .clockbar{background:#13221a;}
+  .stTabs [data-baseweb="tab-list"], .rail, .tl, .empty, .clockbar, .pagehead{background:#13221a;}
+  .pagehead .pi{background:#1e3428;}
   .rail .bar{background:#1e3428;} .st:before{background:#24402f;} .st .dot{background:#13221a;}
   .stTabs .stTabs [data-baseweb="tab"]{background:#13221a;}
   .stLinkButton a{background:#13221a !important;}
@@ -824,40 +915,69 @@ def timeline_html(r, pos, now):
 
 
 # ======================================================================================
-# HERO + LIVE CLOCK (FIX 3)
+# HEADER : title on the left, page navigation on the top-right
 # ======================================================================================
-st.markdown(
-    f"""
-<div class="hero">
-  <div class="brand"><span class="lg">🐪</span>A {BRAND} product</div>
-  <h1>🚆 {APP_NAME}</h1>
-  <p>Live tracking for every Indian Railways train and UP Roadways bus, with route and map views.</p>
-  <div class="chips">
-    <span class="chip">{'🟢 Live train feed ON' if LIVE_ON else '🟡 Train: timetable estimate'}</span>
-    <span class="chip">🚉 Stopping stations only</span>
-    <span class="chip">🚌 UPSRTC live departures</span>
-    <span class="chip">🗺️ Interactive 3D maps</span>
-  </div>
-  <div class="track"></div><div class="loco">🚄</div>
-</div>
-""",
-    unsafe_allow_html=True,
-)
+PAGES = ["🚆 Live Train", "🔀 Between Stations", "🏟️ Station Board", "🚌 UP Bus", "ℹ️ About", "✉️ Contact"]
+PAGE_INFO = {
+    PAGES[0]: ("🚆", "Live Train", "Track any train by number or name – map, stop timeline and full table."),
+    PAGES[1]: ("🔀", "Trains Between Stations", "Every direct train between two stations on your journey date."),
+    PAGES[2]: ("🏟️", "Station Board", "Trains stopping at a station in the coming hours – refreshes every minute."),
+    PAGES[3]: ("🚌", "UP Roadways Bus", "UPSRTC live departures, journey planner and bus tracking."),
+    PAGES[4]: ("ℹ️", "About", f"What {APP_NAME} does, data sources and disclaimer."),
+    PAGES[5]: ("✉️", "Contact", f"Reach the {BRAND} team – feedback, corrections or a custom solution."),
+}
+if st.session_state.get("page") not in PAGES:
+    st.session_state["page"] = PAGES[0]
+
+
+def go_page(p):
+    st.session_state["page"] = p
+
+
+with st.container(key="hero"):
+    h_left, h_right = st.columns([1, 1.55], gap="large", vertical_alignment="top")
+    with h_left:
+        st.markdown(
+            f'<div class="hx-brand"><span class="lg">🐪</span>A {BRAND} product</div>'
+            f'<div class="hx-title">🚆 <span>{APP_NAME}</span></div>'
+            f'<div class="hx-sub">Live tracking for every Indian Railways train and UP Roadways bus, '
+            f'with route and map views.</div>'
+            f'<div class="hx-chips">'
+            f'<span class="hx-chip">{"🟢 Live train feed ON" if LIVE_ON else "🕒 Timetable estimate"}</span>'
+            f'<span class="hx-chip">🚉 Stopping stations only</span>'
+            f'<span class="hx-chip">🗺️ 3D maps</span>'
+            f'<span class="hx-chip">🗓️ Running-day aware</span></div>',
+            unsafe_allow_html=True)
+    with h_right:
+        st.markdown('<div class="hnav-label"><i></i>Navigate</div>', unsafe_allow_html=True)
+        with st.container(key="navbar"):
+            ncols = st.columns(len(PAGES), gap="small")
+            for col, p in zip(ncols, PAGES):
+                col.button(p, key=f"nav_{PAGES.index(p)}", on_click=go_page, args=(p,),
+                           type="primary" if st.session_state["page"] == p else "secondary",
+                           use_container_width=True)
+    with st.container(key="herotrack"):
+        st.markdown('<div class="htrack"><span class="hloco">🚄</span></div>', unsafe_allow_html=True)
+
+PAGE = st.session_state["page"]
 
 
 @st.fragment(run_every=1)
 def live_clock():
     n = now_ist()
+    feed = ('<span class="feed">🟢 Live train feed ON</span>' if LIVE_ON
+            else '<span class="feed est">🕒 Timetable estimate</span>')
     st.markdown(f'<div class="clockbar"><span class="t">🕒 {n:%I:%M:%S %p}</span>'
-                f'<span class="d">{n:%A, %d %b %Y} · IST</span>'
+                f'<span class="d">{n:%A, %d %b %Y} · IST</span>{feed}'
                 f'<span class="live"><i></i>Auto-updating</span></div>', unsafe_allow_html=True)
 
 
 live_clock()
 
-tab_live, tab_between, tab_board, tab_bus, tab_about, tab_contact = st.tabs(
-    ["🚆  Live Train", "🔀  Trains Between Stations", "🏟️  Station Board", "🚌  UP Roadways Bus",
-     "ℹ️  About", "✉️  Contact"])
+_pi, _pt, _pd = PAGE_INFO[PAGE]
+st.markdown(f'<div class="pagehead"><div class="pi">{_pi}</div><div><div class="pt">{_pt}</div>'
+            f'<div class="pd">{esc(_pd)}</div></div><span class="crumb">{APP_NAME} › {_pt}</span></div>',
+            unsafe_allow_html=True)
 
 
 # ======================================================================================
@@ -865,7 +985,7 @@ tab_live, tab_between, tab_board, tab_bus, tab_about, tab_contact = st.tabs(
 # ======================================================================================
 START_CHOICES = ["Today", "Yesterday", "2 days ago", "3 days ago"]
 
-with tab_live:
+if PAGE == PAGES[0]:
     with st.form("train_form", border=False):
         c1, c2, c3, c4 = st.columns([1.3, 2.6, 1.4, 1.1], vertical_alignment="bottom")
         f_no = c1.text_input("Train number", max_chars=5, placeholder="e.g. 12951")
@@ -997,7 +1117,7 @@ with tab_live:
 # ======================================================================================
 # TAB 2 - TRAINS BETWEEN STATIONS (stops only, day-aware)
 # ======================================================================================
-with tab_between:
+if PAGE == PAGES[1]:
     try:
         opts = station_options()
     except Exception as e:
@@ -1052,7 +1172,7 @@ with tab_between:
 # ======================================================================================
 # TAB 3 - STATION BOARD (stops only, day-aware, auto-updating)
 # ======================================================================================
-with tab_board:
+if PAGE == PAGES[2]:
     try:
         opts_b = station_options()
     except Exception:
@@ -1156,7 +1276,7 @@ def json_to_table_and_map(payload, title):
         st.json(payload)
 
 
-with tab_bus:
+if PAGE == PAGES[3]:
     b1, b2, b3 = st.tabs(["🚏 Live departures", "🧭 Plan a journey", "🚌 Track by bus number"])
 
     with b1:
@@ -1249,7 +1369,7 @@ with tab_bus:
 # ======================================================================================
 # TAB 5 - ABOUT
 # ======================================================================================
-with tab_about:
+if PAGE == PAGES[4]:
     st.markdown(
         f"""
 <div class="rail">
@@ -1272,19 +1392,19 @@ with tab_about:
             f"- **Live train position:** {'configured train API ✅' if LIVE_ON else 'not configured – timetable estimate shown'}\n"
             "- **Stations, timetable:** DataMeet Indian Railways open data (CC0), with renamed station codes updated "
             "(e.g. BCT → **MMCT** Mumbai Central)\n"
-            "- **Corrections:** optional `station_overrides.csv` and `train_running_days.csv`\n"
+            # "- **Corrections:** optional `station_overrides.csv` and `train_running_days.csv`\n"
             "- **UPSRTC buses:** reclaim.city transit API and UPSRTC Margdarshi")
         st.markdown("#### 🗓️ How running days work")
         st.markdown(
             "A train's running days are the days it **leaves its origin**. If a train reaches a station on day 2 of "
             "its journey, it appears there one day later. The Station Board and Between Stations tabs apply this shift.")
     with c2:
-        st.markdown("#### 🛠️ Fix a station or running days")
-        st.markdown("**station_overrides.csv** next to `app.py`:")
-        st.code("code,name,state,lat,lon\nMMCT,Mumbai Central,Maharashtra,18.9696,72.8194", language="text")
-        st.markdown("**train_running_days.csv** next to `app.py`:")
-        st.code("train_number,days\n14314,Thu\n12951,Daily\n22221,Mon Thu Sat", language="text")
-        st.caption(f"Running-day overrides loaded: {len(load_days_override())}")
+        # st.markdown("#### 🛠️ Fix a station or running days")
+        # st.markdown("**station_overrides.csv** next to `app.py`:")
+        # st.code("code,name,state,lat,lon\nMMCT,Mumbai Central,Maharashtra,18.9696,72.8194", language="text")
+        # st.markdown("**train_running_days.csv** next to `app.py`:")
+        # st.code("train_number,days\n14314,Thu\n12951,Daily\n22221,Mon Thu Sat", language="text")
+        # st.caption(f"Running-day overrides loaded: {len(load_days_override())}")
         st.markdown("#### ⚠️ Disclaimer")
         st.markdown("Positions marked *estimated* are timetable-based, not GPS. Open timetable data may be outdated. "
                     "Always confirm with official Indian Railways / UPSRTC sources before travel.")
@@ -1389,7 +1509,7 @@ def submit_enquiry(rec):
     return True
 
 
-with tab_contact:
+if PAGE == PAGES[5]:
     l, r_ = st.columns([1.5, 1], gap="large")
     with l:
         st.markdown('<div class="rail"><h2 style="margin:0">✉️ Get in touch</h2>'
