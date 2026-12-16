@@ -1,30 +1,35 @@
 """
 RailRoad Pulse  -  India Live Transit Tracker
-Trains (all India) + UP Roadways (UPSRTC) buses  |  Streamlit app  |  A Camel NBFC Analytics product
+Trains (all India) + City buses (Mumbai & Delhi)  |  Streamlit app  |  A Camel NBFC Analytics product
 
-Tabs : Live Train | Trains Between Stations | Station Board | UP Roadways Bus | About | Contact
+Tabs : Live Train | Trains Between Stations | Station Board | City Bus | About | Contact
 
+v2.5 city bus (replaces UP Roadways - no usable UPSRTC data)
+  * Mumbai  : BEST / TMT / NMMT / KDMT timetable from the community GTFS feed (croyla/mumbai-gtfs).
+              Schedule only - BEST publishes no open GPS feed (optional MUMBAI_GTFS_RT_URL if you get one).
+  * Delhi   : DTC / Cluster buses from Open Transit Data Delhi (otd.delhi.gov.in).
+              Static GTFS timetable + LIVE GPS (GTFS-Realtime VehiclePositions, needs free DELHI_OTD_KEY).
+  * Sub-tabs: Stop timetable | Route view (map + stops) | Live buses (GPS map)
 v2.4 header
   * Active tab is a solid white pill with green text + underline; current page strip under the clock.
-  * Page navigation (Live Train, Between Stations, Station Board, UP Bus, About, Contact) sits INSIDE
-    the header on the top-right, aligned with the title. Phones: it drops under the title and wraps.
+  * Page navigation sits INSIDE the header on the top-right, aligned with the title.
   * Live clock bar stays below the header (ticks every second).
 v2.2 fixes
-  1. Current station codes  - old open-data codes replaced (BCT -> MMCT Mumbai Central, CSTM -> CSMT,
-                              ALD -> PRYJ, MGS -> DDU, HBJ -> RKMP ...) + optional station_overrides.csv
+  1. Current station codes  - old open-data codes replaced (BCT -> MMCT, CSTM -> CSMT, ALD -> PRYJ ...)
   2. Only stopping stations - route / map / timeline / table show only halts (origin + destination kept)
-  3. Auto-updating time     - header clock ticks every second; live panel, station board and
-                              "Due in" refresh automatically (no page reload)
+  3. Auto-updating time     - header clock ticks every second; live panel and station board refresh
 
 Data sources
   * Train route/timetable : train API provider (if key set) -> fallback DataMeet open dataset (CC0)
   * Train live position   : provider live-status endpoint (if set) -> fallback timetable ESTIMATE (labelled)
   * Running days          : DataMeet train master (if present) + optional train_running_days.csv
-  * UPSRTC buses          : reclaim.city transit API (no key) + optional BUS_LIVE_URL + Margdarshi link
+  * Mumbai buses          : croyla/mumbai-gtfs gtfs_compat.zip (MIT-0)  [auto-downloaded once]
+  * Delhi buses           : otd.delhi.gov.in static GTFS zip + realtime VehiclePositions.pb
   * Contact form          : [email] Gmail SMTP + [sheet] Google Sheet webhook + local CSV
 Config is read from .streamlit/secrets.toml or environment variables.
 
-Run : python -m streamlit run app.py --server.address 0.0.0.0 --server.port 8502
+Install : pip install streamlit pandas pydeck requests protobuf gtfs-realtime-bindings
+Run     : python -m streamlit run app.py --server.address 0.0.0.0 --server.port 8502
 """
 
 import os
@@ -32,6 +37,7 @@ import re
 import json
 import ssl
 import smtplib
+import zipfile
 import urllib.request
 import datetime as dt
 from email.message import EmailMessage
@@ -51,12 +57,11 @@ st.set_page_config(page_title="RailRoad Pulse · India Live Tracker", page_icon=
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 APP_DIR = Path(__file__).parent
 DATAMEET = "https://raw.githubusercontent.com/datameet/railways/master/"
-MARGDARSHI_URL = "https://margdarshi.upsrtcvlt.com/"
 
 # ---------- Company / contact details (same as Camel NBFC Analytics website) ----------
 BRAND = "Camel NBFC Analytics"
 APP_NAME = "RailRoad Pulse"
-APP_VERSION = "2.4"
+APP_VERSION = "2.5"
 TAGLINE = "Risk analytics solutions for NBFCs, MFIs & HFCs"
 CONTACT_EMAIL = "camelnbfcanalytics@gmail.com"
 NOTIFY_EMAIL = "camelnbfcanalytics@gmail.com"
@@ -363,10 +368,42 @@ TRAIN_API_HOST_HEADER = cfg("TRAIN_API_HOST_HEADER", "")
 TRAIN_API_HOST = cfg("TRAIN_API_HOST", "")
 TRAIN_ROUTE_PATH = cfg("TRAIN_ROUTE_PATH", "/api/v1/trains/{train_no}")
 TRAIN_LIVE_PATH = cfg("TRAIN_LIVE_PATH", "")
-BUS_TRANSIT_API = cfg("BUS_TRANSIT_API", "https://api.reclaim.city/transit/v1").rstrip("/")
-BUS_LIVE_URL = cfg("BUS_LIVE_URL", "")
 
 LIVE_ON = bool(TRAIN_API_KEY and TRAIN_LIVE_PATH)
+
+# ---------- City bus (Mumbai + Delhi) ----------
+GTFS_DIR = APP_DIR / "gtfs_cache"
+CITY_BUS = {
+    "Mumbai": {
+        "label": "🌊 Mumbai (BEST · TMT · NMMT · KDMT)",
+        "gtfs_url": cfg("MUMBAI_GTFS_URL", "https://github.com/croyla/mumbai-gtfs/raw/refs/heads/main/gtfs_compat.zip"),
+        "gtfs_file": "mumbai_gtfs.zip",
+        "rt_url": cfg("MUMBAI_GTFS_RT_URL", ""),
+        "rt_key": cfg("MUMBAI_GTFS_RT_KEY", ""),
+        "source": "croyla/mumbai-gtfs community GTFS (MIT-0)",
+        "center": (19.07, 72.88),
+        "no_live_msg": "BEST / TMT / NMMT do not publish an open GPS feed, so Mumbai shows the scheduled "
+                       "timetable only. If you obtain an authorised GTFS-Realtime VehiclePositions URL, set "
+                       "<code>MUMBAI_GTFS_RT_URL</code> in secrets and live buses appear here automatically.",
+    },
+    "Delhi": {
+        "label": "🏛️ Delhi (DTC · Cluster)",
+        "gtfs_url": cfg("DELHI_GTFS_URL", ""),
+        "gtfs_file": "delhi_gtfs.zip",
+        "rt_url": cfg("DELHI_GTFS_RT_URL", "https://otd.delhi.gov.in/api/realtime/VehiclePositions.pb?key={key}"),
+        "rt_key": cfg("DELHI_OTD_KEY", ""),
+        "source": "Open Transit Data Delhi (Transport Dept, GNCTD + IIIT-Delhi)",
+        "center": (28.61, 77.21),
+        "no_live_msg": "Delhi live GPS needs a free private key from Open Transit Data Delhi "
+                       "(otd.delhi.gov.in → Real Time Data → request API key). Add it as "
+                       "<code>DELHI_OTD_KEY</code> in secrets.",
+    },
+}
+
+
+def rt_live_on(city):
+    c = CITY_BUS[city]
+    return bool(c["rt_url"]) and ("{key}" not in c["rt_url"] or bool(c["rt_key"]))
 
 
 # ======================================================================================
@@ -438,12 +475,6 @@ def largest_dict_list(obj, must_have=None):
 
     walk(obj)
     return best
-
-
-def latlon_cols(df):
-    lat = next((c for c in df.columns if str(c).split(".")[-1].lower() in ("lat", "latitude")), None)
-    lon = next((c for c in df.columns if str(c).split(".")[-1].lower() in ("lon", "lng", "long", "longitude")), None)
-    return lat, lon
 
 
 def parse_hm(v):
@@ -814,7 +845,8 @@ def live_position(live_json, r):
     lon = to_float(deep_find(live_json, ("lng", "lon", "longitude", "current_lng", "curLng")))
     cur_code = deep_find(live_json, ("current_station_code", "currentStationCode", "curStnCode",
                                      "current_station", "currentStation", "last_station_code", "lastStationCode"))
-    status = deep_find(live_json, ("status_message", "statusMessage", "current_status", "status", "position", "message"))
+    status = deep_find(live_json, ("status_message", "statusMessage", "statusNote", "current_status", "status",
+                                   "position", "message"))
     delay = deep_find(live_json, DELAY_KEYS)
     cur_name, nxt_name = None, "-"
     if cur_code:
@@ -881,7 +913,8 @@ def render_map(route_pts, marker=None, marker_label="Current position", height=5
     if not pts.empty:
         clat, clon = float(pts["lat"].mean()), float(pts["lon"].mean())
         spread = max(pts["lat"].max() - pts["lat"].min(), pts["lon"].max() - pts["lon"].min())
-        zoom = 4 if spread > 15 else 5 if spread > 7 else 6 if spread > 3 else 7 if spread > 1 else 9
+        zoom = (4 if spread > 15 else 5 if spread > 7 else 6 if spread > 3 else 7 if spread > 1
+                else 10 if spread > 0.2 else 12)
     elif marker:
         clat, clon, zoom = float(marker["lat"]), float(marker["lon"]), 11
     else:
@@ -917,12 +950,12 @@ def timeline_html(r, pos, now):
 # ======================================================================================
 # HEADER : title on the left, page navigation on the top-right
 # ======================================================================================
-PAGES = ["🚆 Live Train", "🔀 Between Stations", "🏟️ Station Board", "🚌 UP Bus", "ℹ️ About", "✉️ Contact"]
+PAGES = ["🚆 Live Train", "🔀 Between Stations", "🏟️ Station Board", "🚌 City Bus", "ℹ️ About", "✉️ Contact"]
 PAGE_INFO = {
     PAGES[0]: ("🚆", "Live Train", "Track any train by number or name – map, stop timeline and full table."),
     PAGES[1]: ("🔀", "Trains Between Stations", "Every direct train between two stations on your journey date."),
     PAGES[2]: ("🏟️", "Station Board", "Trains stopping at a station in the coming hours – refreshes every minute."),
-    PAGES[3]: ("🚌", "UP Roadways Bus", "UPSRTC live departures, journey planner and bus tracking."),
+    PAGES[3]: ("🚌", "City Bus · Mumbai & Delhi", "Stop timetable, route map and live GPS buses (Delhi)."),
     PAGES[4]: ("ℹ️", "About", f"What {APP_NAME} does, data sources and disclaimer."),
     PAGES[5]: ("✉️", "Contact", f"Reach the {BRAND} team – feedback, corrections or a custom solution."),
 }
@@ -940,10 +973,11 @@ with st.container(key="hero"):
         st.markdown(
             f'<div class="hx-brand"><span class="lg">🐪</span>A {BRAND} product</div>'
             f'<div class="hx-title">🚆 <span>{APP_NAME}</span></div>'
-            f'<div class="hx-sub">Live tracking for every Indian Railways train and UP Roadways bus, '
+            f'<div class="hx-sub">Live tracking for every Indian Railways train plus Mumbai and Delhi city buses, '
             f'with route and map views.</div>'
             f'<div class="hx-chips">'
             f'<span class="hx-chip">{"🟢 Live train feed ON" if LIVE_ON else "🕒 Timetable estimate"}</span>'
+            f'<span class="hx-chip">{"🛰️ Delhi bus GPS ON" if rt_live_on("Delhi") else "🚌 Mumbai · Delhi buses"}</span>'
             f'<span class="hx-chip">🚉 Stopping stations only</span>'
             f'<span class="hx-chip">🗺️ 3D maps</span>'
             f'<span class="hx-chip">🗓️ Running-day aware</span></div>',
@@ -1058,7 +1092,7 @@ if PAGE == PAGES[0]:
                 if pos is None:
                     pos = estimate_position(route, now)
 
-                badge = '<span class="badge live"><i></i>LIVE</span>' if is_live else \
+                badge = '<span class="badge live"><i></i>LIVE · last reported</span>' if is_live else \
                     '<span class="badge est">◐ Estimated from timetable – not GPS</span>'
                 dbadge = f'<span class="badge days">🗓️ {days_label(tdays)}</span>'
                 st.markdown(f'<div class="titlebar"><span class="num">{train_no}</span>'
@@ -1229,141 +1263,351 @@ if PAGE == PAGES[2]:
 
 
 # ======================================================================================
-# TAB 4 - UP ROADWAYS BUS
+# TAB 4 - CITY BUS (Mumbai + Delhi)  -  GTFS timetable + GTFS-Realtime GPS
 # ======================================================================================
-@st.cache_data(ttl=30, show_spinner=False)
-def bus_departures(stop):
-    return http_get_json(f"{BUS_TRANSIT_API}/departures", params={"system": "upsrtc", "stop": stop})
+WEEKDAYS_FULL = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 
-@st.cache_data(ttl=60, show_spinner=False)
-def bus_plan(src, dst, time_hm):
-    return http_get_json(f"{BUS_TRANSIT_API}/plan", params={"system": "upsrtc", "from": src, "to": dst, "time": time_hm})
+def gtfs_zip_path(city):
+    """Local GTFS zip: use gtfs_cache/<file> if present, else download once from the configured URL."""
+    c = CITY_BUS[city]
+    GTFS_DIR.mkdir(exist_ok=True)
+    path = GTFS_DIR / c["gtfs_file"]
+    if path.exists() and path.stat().st_size > 1000:
+        return path
+    if not c["gtfs_url"]:
+        raise FileNotFoundError(
+            f"No {city} GTFS file. Download the static GTFS zip and save it as gtfs_cache/{c['gtfs_file']} "
+            f"(or set {city.upper()}_GTFS_URL in secrets).")
+    with requests.get(c["gtfs_url"], stream=True, timeout=180) as r:
+        r.raise_for_status()
+        tmp = path.with_suffix(".part")
+        with open(tmp, "wb") as f:
+            for chunk in r.iter_content(1 << 20):
+                f.write(chunk)
+    tmp.replace(path)
+    return path
 
 
-@st.cache_data(ttl=20, show_spinner=False)
-def bus_live(bus_no):
-    return http_get_json(BUS_LIVE_URL.format(bus_no=bus_no))
+def _read_txt(z, name, usecols=None):
+    member = next((n for n in z.namelist() if n.split("/")[-1] == name), None)
+    if member is None:
+        return pd.DataFrame()
+    with z.open(member) as f:
+        df = pd.read_csv(f, dtype=str, encoding="utf-8-sig", keep_default_na=False,
+                         usecols=(lambda c: c.strip() in usecols) if usecols else None)
+    df.columns = [c.strip() for c in df.columns]
+    return df
 
 
-def json_to_table_and_map(payload, title):
-    rows = largest_dict_list(payload)
-    if not rows:
-        st.info("No records returned.")
-        with st.expander("Raw response"):
-            st.json(payload)
-        return
-    df = pd.json_normalize(rows)
-    kpi_grid([("🚌", "Records", len(df)), ("📍", "Query", title)])
-    lat_c, lon_c = latlon_cols(df)
-    v_map, v_tab = st.tabs(["🗺️ Map view", "📋 Table / route view"])
-    with v_map:
-        if lat_c and lon_c:
-            pts = df[[lat_c, lon_c]].rename(columns={lat_c: "lat", lon_c: "lon"}).apply(pd.to_numeric, errors="coerce")
-            pts["station"] = df.iloc[:, 0].astype(str)
-            pts = pts.dropna(subset=["lat", "lon"])
-            if len(pts) > 1:
-                render_map(pts, None)
-            elif len(pts) == 1:
-                render_map(None, {"lat": pts["lat"].iloc[0], "lon": pts["lon"].iloc[0], "status": title})
-            else:
-                st.info("No coordinates in response.")
-        else:
-            st.info("This response has no coordinates – see the table view.")
-    with v_tab:
-        st.dataframe(df, use_container_width=True, hide_index=True, height=480)
-    with st.expander("Raw response"):
-        st.json(payload)
+def gtfs_minutes(series):
+    p = series.astype(str).str.extract(r"^\s*(\d{1,2}):(\d{2})")
+    return pd.to_numeric(p[0], errors="coerce") * 60 + pd.to_numeric(p[1], errors="coerce")
+
+
+def fmt_min(m):
+    if m is None or pd.isna(m):
+        return "-"
+    m = int(m) % 1440
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+@st.cache_resource(ttl=86400, show_spinner="Loading city bus timetable (first run only, can take 1-2 min)…")
+def load_gtfs(city):
+    path = gtfs_zip_path(city)
+    with zipfile.ZipFile(path) as z:
+        stops = _read_txt(z, "stops.txt", {"stop_id", "stop_name", "stop_lat", "stop_lon"})
+        routes = _read_txt(z, "routes.txt", {"route_id", "route_short_name", "route_long_name", "agency_id"})
+        trips = _read_txt(z, "trips.txt", {"route_id", "service_id", "trip_id", "trip_headsign", "direction_id"})
+        times = _read_txt(z, "stop_times.txt", {"trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"})
+        cal = _read_txt(z, "calendar.txt")
+        cal_dates = _read_txt(z, "calendar_dates.txt")
+    stops["lat"] = pd.to_numeric(stops["stop_lat"], errors="coerce")
+    stops["lon"] = pd.to_numeric(stops["stop_lon"], errors="coerce")
+    stops["stop_name"] = stops["stop_name"].str.strip()
+    for col in ("route_short_name", "route_long_name"):
+        if col not in routes:
+            routes[col] = ""
+    routes["route_name"] = routes["route_short_name"].where(routes["route_short_name"].str.strip() != "",
+                                                            routes["route_long_name"])
+    if "trip_headsign" not in trips:
+        trips["trip_headsign"] = ""
+    times["arr_min"] = gtfs_minutes(times["arrival_time"])
+    times["dep_min"] = gtfs_minutes(times["departure_time"]).fillna(times["arr_min"])
+    times["arr_min"] = times["arr_min"].fillna(times["dep_min"])
+    times["stop_sequence"] = pd.to_numeric(times["stop_sequence"], errors="coerce").fillna(0).astype("int32")
+    times = times.drop(columns=["arrival_time", "departure_time"])
+    for col in ("trip_id", "stop_id"):
+        times[col] = times[col].astype("category")
+    return {"stops": stops, "routes": routes, "trips": trips, "stop_times": times,
+            "calendar": cal, "calendar_dates": cal_dates}
+
+
+def active_services(g, d):
+    """Service ids running on date d; None = calendar unknown / not covering this date (use all trips)."""
+    ymd, day = d.strftime("%Y%m%d"), WEEKDAYS_FULL[d.weekday()]
+    cal, cd = g["calendar"], g["calendar_dates"]
+    if cal.empty and cd.empty:
+        return None
+    act = set()
+    if not cal.empty and day in cal:
+        m = (cal[day] == "1") & (cal["start_date"] <= ymd) & (cal["end_date"] >= ymd)
+        act |= set(cal.loc[m, "service_id"])
+    if not cd.empty and "date" in cd:
+        x = cd[cd["date"] == ymd]
+        act |= set(x.loc[x["exception_type"] == "1", "service_id"])
+        act -= set(x.loc[x["exception_type"] == "2", "service_id"])
+    return act or None
+
+
+def trips_on(g, d):
+    t = g["trips"]
+    act = active_services(g, d)
+    return t if act is None else t[t["service_id"].isin(act)]
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def bus_stop_options(city):
+    s = load_gtfs(city)["stops"]
+    return sorted(s["stop_name"].replace("", pd.NA).dropna().unique().tolist())
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def bus_route_options(city):
+    r = load_gtfs(city)["routes"]
+    lab = r["route_name"].astype(str)
+    long_ = r["route_long_name"].astype(str)
+    lab = lab.where((long_.str.strip() == "") | (long_ == lab), lab + " – " + long_)
+    return dict(zip(lab, r["route_id"]))
+
+
+def stop_board_df(g, stop_name, now, window_h):
+    ids = set(g["stops"].loc[g["stops"]["stop_name"] == stop_name, "stop_id"])
+    s = g["stop_times"]
+    s = s[s["stop_id"].isin(ids)].dropna(subset=["dep_min"])
+    nowm = now.hour * 60 + now.minute
+    parts = []
+    for shift, d in ((0, now.date()), (-1440, now.date() - dt.timedelta(days=1))):   # yesterday's >24:00 trips
+        tr = trips_on(g, d)[["trip_id", "route_id", "trip_headsign"]]
+        x = s.astype({"trip_id": str}).merge(tr, on="trip_id")
+        x["in_min"] = x["dep_min"] + shift - nowm
+        parts.append(x)
+    b = pd.concat(parts, ignore_index=True)
+    b = b[(b["in_min"] >= 0) & (b["in_min"] <= window_h * 60)]
+    b = b.merge(g["routes"][["route_id", "route_name", "route_long_name"]], on="route_id", how="left")
+    return b.sort_values("in_min")
+
+
+def route_trip_df(g, route_id, d, headsign=None):
+    tr = trips_on(g, d)
+    tr = tr[tr["route_id"] == route_id]
+    if tr.empty:
+        tr = g["trips"][g["trips"]["route_id"] == route_id]
+    if headsign:
+        tr = tr[tr["trip_headsign"] == headsign]
+    if tr.empty:
+        return pd.DataFrame(), tr
+    ids = set(tr["trip_id"])
+    s = g["stop_times"]
+    s = s[s["trip_id"].isin(ids)].astype({"trip_id": str, "stop_id": str})
+    if s.empty:
+        return pd.DataFrame(), tr
+    best = s.groupby("trip_id").size().idxmax()                                   # most complete trip
+    one = s[s["trip_id"] == best].sort_values("stop_sequence")
+    one = one.merge(g["stops"][["stop_id", "stop_name", "lat", "lon"]], on="stop_id", how="left")
+    first_dep = s.groupby("trip_id")["dep_min"].min()
+    tr = tr.assign(first_dep=tr["trip_id"].map(first_dep))
+    out = pd.DataFrame({"code": one["stop_id"], "station": one["stop_name"], "lat": one["lat"], "lon": one["lon"],
+                        "arrival": one["arr_min"].map(fmt_min), "departure": one["dep_min"].map(fmt_min)})
+    return out.reset_index(drop=True), tr
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def fetch_vehicle_positions(url):
+    try:
+        from google.transit import gtfs_realtime_pb2
+    except ImportError:
+        raise RuntimeError("Install the GTFS-Realtime parser: pip install protobuf gtfs-realtime-bindings")
+    r = requests.get(url, timeout=30)
+    r.raise_for_status()
+    feed = gtfs_realtime_pb2.FeedMessage()
+    feed.ParseFromString(r.content)
+    rows = []
+    for e in feed.entity:
+        if not e.HasField("vehicle"):
+            continue
+        v = e.vehicle
+        if not v.HasField("position"):
+            continue
+        p = v.position
+        rows.append({"vehicle": v.vehicle.label or v.vehicle.id or e.id, "vehicle_id": v.vehicle.id or e.id,
+                     "route_id": v.trip.route_id, "trip_id": v.trip.trip_id,
+                     "lat": p.latitude, "lon": p.longitude,
+                     "speed_kmh": round(p.speed * 3.6, 1) if p.HasField("speed") else None,
+                     "ts": int(v.timestamp) if v.timestamp else None})
+    return pd.DataFrame(rows), int(feed.header.timestamp or 0)
+
+
+def render_vehicles_map(df, center, height=580):
+    d = df.copy()
+    d["label"] = "🚌 " + d["vehicle"].astype(str) + "  ·  Route " + d["route"].astype(str)
+    d["info"] = "Speed: " + d["speed_kmh"].fillna("-").astype(str) + " km/h | GPS: " + d["gps_time"].astype(str)
+    layers = [
+        pdk.Layer("ScatterplotLayer", data=d[["lat", "lon", "label", "info"]], get_position="[lon, lat]",
+                  get_radius=120, radius_min_pixels=6, radius_max_pixels=16, get_fill_color=[255, 77, 94, 60]),
+        pdk.Layer("ScatterplotLayer", data=d[["lat", "lon", "label", "info"]], get_position="[lon, lat]",
+                  get_radius=50, radius_min_pixels=3, radius_max_pixels=8, get_fill_color=[11, 107, 58],
+                  get_line_color=[255, 255, 255], stroked=True, line_width_min_pixels=1, pickable=True),
+    ]
+    if len(d) and len(d) <= 30:
+        clat, clon, zoom = float(d["lat"].mean()), float(d["lon"].mean()), 12
+    else:
+        clat, clon, zoom = center[0], center[1], 10.5
+    deck = pdk.Deck(layers=layers, map_provider="carto", map_style="light",
+                    initial_view_state=pdk.ViewState(latitude=clat, longitude=clon, zoom=zoom, pitch=20),
+                    tooltip={"html": "<b>{label}</b><br/>{info}",
+                             "style": {"backgroundColor": "#0d2b1c", "color": "white", "borderRadius": "8px"}})
+    st.pydeck_chart(deck, height=height, use_container_width=True)
 
 
 if PAGE == PAGES[3]:
-    b1, b2, b3 = st.tabs(["🚏 Live departures", "🧭 Plan a journey", "🚌 Track by bus number"])
+    city = st.radio("City", list(CITY_BUS), horizontal=True, key="bus_city",
+                    format_func=lambda c: CITY_BUS[c]["label"], label_visibility="collapsed")
+    C = CITY_BUS[city]
+    try:
+        G = load_gtfs(city)
+        gtfs_err = None
+    except Exception as e:
+        G, gtfs_err = None, e
 
+    b1, b2, b3 = st.tabs(["🚏 Stop timetable", "🧭 Route view", "📡 Live buses (GPS)"])
+
+    # ---------- 1. stop timetable ----------
     with b1:
-        with st.form("dep_form", border=False):
-            c1, c2 = st.columns([4, 1.2], vertical_alignment="bottom")
-            stop_in = c1.text_input("Bus stop / station", placeholder="e.g. Kaiserbagh, Alambagh, Varanasi")
-            show_dep = c2.form_submit_button("🚏 Show buses", use_container_width=True)
-        if show_dep:
-            st.session_state["bus_stop"] = stop_in.strip()
-        stop = st.session_state.get("bus_stop", "")
-        if not stop:
-            empty_state("🚏", "Live bus departures", "Enter a UPSRTC stop to see upcoming buses in real time.")
+        if G is None:
+            empty_state("📦", f"{city} timetable not loaded", esc(gtfs_err))
         else:
-            bus_every = refresh_controls("dep", default_index=1)
+            c1, c2 = st.columns([3, 1.4], vertical_alignment="bottom")
+            stop_nm = c1.selectbox("Bus stop", bus_stop_options(city), index=None, key=f"bstop_{city}",
+                                   placeholder="Type a stop name, e.g. Ghatkopar / Kashmere Gate")
+            win = c2.selectbox("Show next", [1, 2, 4, 8], index=1, format_func=lambda h: f"{h} hours",
+                               key=f"bwin_{city}")
+            if not stop_nm:
+                empty_state("🚏", "Bus stop timetable", f"Choose a {city} stop to see scheduled buses.")
+            else:
+                @st.fragment(run_every=60)
+                def bus_board_block():
+                    now = now_ist()
+                    b = stop_board_df(G, stop_nm, now, win)
+                    srow = G["stops"][G["stops"]["stop_name"] == stop_nm].dropna(subset=["lat", "lon"])
+                    kpi_grid([("🚏", "Stop", stop_nm), ("🚌", f"Buses next {win} h", len(b)),
+                              ("🛣️", "Routes", b["route_name"].nunique() if len(b) else 0),
+                              ("🕒", "Next bus in", f"{int(b['in_min'].iloc[0])} min" if len(b) else "-"),
+                              ("🔄", "Updated", now.strftime("%H:%M:%S"))])
+                    l, r_ = st.columns([1.6, 1])
+                    with l:
+                        if b.empty:
+                            st.info("No scheduled buses at this stop in the selected window.")
+                        else:
+                            out = pd.DataFrame({"Route": b["route_name"], "Towards": b["trip_headsign"],
+                                                "Sch. time": (b["in_min"] + now.hour * 60 + now.minute).map(fmt_min),
+                                                "Due in": b["in_min"].astype(int).astype(str) + " min"})
+                            st.dataframe(out, use_container_width=True, hide_index=True, height=460)
+                    with r_:
+                        if not srow.empty:
+                            render_map(None, {"lat": srow["lat"].iloc[0], "lon": srow["lon"].iloc[0],
+                                              "status": stop_nm}, marker_label=stop_nm, height=460)
+                    note = (" Delhi times are estimates (the official feed assumes constant speed)."
+                            if city == "Delhi" else "")
+                    st.caption(f"Scheduled timetable · source: {C['source']} · refreshes every minute.{note}")
+
+                bus_board_block()
+
+    # ---------- 2. route view ----------
+    with b2:
+        if G is None:
+            empty_state("📦", f"{city} timetable not loaded", esc(gtfs_err))
+        else:
+            ropts = bus_route_options(city)
+            c1, c2 = st.columns([3, 2], vertical_alignment="bottom")
+            rsel = c1.selectbox("Bus route", sorted(ropts), index=None, key=f"broute_{city}",
+                                placeholder="Type a route number, e.g. 302 / 534")
+            if not rsel:
+                empty_state("🧭", "Explore a bus route", "Pick a route to see all its stops on the map.")
+            else:
+                rid = ropts[rsel]
+                today = now_ist().date()
+                _, tr_all = route_trip_df(G, rid, today)
+                heads = sorted(h for h in tr_all["trip_headsign"].unique() if h) if len(tr_all) else []
+                hs = c2.selectbox("Direction / towards", ["All"] + heads, key=f"bhead_{city}")
+                rdf, tr = route_trip_df(G, rid, today, None if hs == "All" else hs)
+                if rdf.empty:
+                    st.info("No stop sequence found for this route.")
+                else:
+                    fd = tr["first_dep"].dropna()
+                    kpi_grid([("🛣️", "Route", rsel.split(" – ")[0]), ("🚏", "Stops", len(rdf)),
+                              ("🚌", "Trips today", len(tr)),
+                              ("🌅", "First bus", fmt_min(fd.min()) if len(fd) else "-"),
+                              ("🌙", "Last bus", fmt_min(fd.max()) if len(fd) else "-"),
+                              ("🟢 → 🏁", "From → To", f"{rdf['station'].iloc[0]} → {rdf['station'].iloc[-1]}")])
+                    vm, vt = st.tabs(["🗺️ Map view", "📋 Stops table"])
+                    with vm:
+                        render_map(rdf, None, height=540)
+                    with vt:
+                        st.dataframe(rdf[["code", "station", "arrival", "departure"]].rename(
+                            columns={"code": "Stop ID", "station": "Stop", "arrival": "Arr", "departure": "Dep"}),
+                            use_container_width=True, hide_index=True, height=520)
+                    st.caption(f"Stop order and times from one representative trip · source: {C['source']}")
+
+    # ---------- 3. live GPS ----------
+    with b3:
+        if not rt_live_on(city):
+            empty_state("📡", f"{city} live GPS not configured", C["no_live_msg"])
+        else:
+            c1, _ = st.columns([3, 2])
+            flt = c1.text_input("Filter by route or bus number (optional)", key=f"bflt_{city}",
+                                placeholder="e.g. 534 or DL1PC1234")
+            bus_every = refresh_controls(f"blive_{city}", default_index=0)          # default 15 sec
 
             @st.fragment(run_every=bus_every)
-            def dep_block():
+            def bus_gps_block():
+                url = C["rt_url"].format(key=C["rt_key"])
                 try:
-                    data = bus_departures(stop)
+                    v, feed_ts = fetch_vehicle_positions(url)
                 except Exception as e:
-                    st.error(f"Departures call failed: {e}")
+                    st.error(f"Live feed call failed: {str(e).replace(C['rt_key'], '***') if C['rt_key'] else e}")
                     return
-                st.caption(f"Updated {now_ist():%H:%M:%S} IST · source: reclaim.city transit API")
-                json_to_table_and_map(data, stop)
-
-            dep_block()
-
-    with b2:
-        with st.form("plan_form", border=False):
-            c1, c2, c3, c4 = st.columns([2, 2, 1, 1.2], vertical_alignment="bottom")
-            src_b = c1.text_input("From", placeholder="e.g. Lucknow")
-            dst_b = c2.text_input("To", placeholder="e.g. Ayodhya")
-            t_b = c3.time_input("Time", value=now_ist().time().replace(second=0, microsecond=0))
-            plan = c4.form_submit_button("🧭 Find buses", use_container_width=True)
-        if plan and src_b and dst_b:
-            try:
-                json_to_table_and_map(bus_plan(src_b, dst_b, t_b.strftime("%H:%M")), f"{src_b} → {dst_b}")
-            except Exception as e:
-                st.error(f"Journey planner call failed: {e}")
-        elif not plan:
-            empty_state("🧭", "Plan a bus journey", "Enter From, To and time to find UPSRTC options.")
-
-    with b3:
-        with st.form("busno_form", border=False):
-            c1, c2 = st.columns([4, 1.2], vertical_alignment="bottom")
-            bus_in = c1.text_input("Bus registration number", placeholder="e.g. UP78FN1234")
-            track_bus = c2.form_submit_button("📡 Track bus", use_container_width=True)
-        if track_bus:
-            st.session_state["bus_no"] = bus_in.replace(" ", "").upper()
-        bus_no = st.session_state.get("bus_no", "")
-        if not BUS_LIVE_URL:
-            empty_state("📡", "Official UPSRTC tracker",
-                        "UPSRTC has no open per-bus GPS API. Open Margdarshi below, or set "
-                        "<code>BUS_LIVE_URL</code> in secrets if you have an authorised endpoint.")
-            st.link_button("🚌 Open UPSRTC Margdarshi – Track My Bus", MARGDARSHI_URL, use_container_width=True)
-        elif bus_no:
-            bus_every2 = refresh_controls("busno", default_index=0)
-
-            @st.fragment(run_every=bus_every2)
-            def bus_live_block():
-                try:
-                    data = bus_live(bus_no)
-                except Exception as e:
-                    st.error(f"Bus tracking call failed: {e}")
+                if v.empty:
+                    st.info("The live feed returned no vehicles right now.")
                     return
-                lat = to_float(deep_find(data, ("lat", "latitude")))
-                lon = to_float(deep_find(data, ("lng", "lon", "longitude", "long")))
-                speed = deep_find(data, ("speed", "spd"))
-                loc = deep_find(data, ("location", "address", "landmark", "place", "nearest"))
-                ts = deep_find(data, ("timestamp", "time", "gps_time", "last_updated", "updated_at"))
-                kpi_grid([("🚌", "Bus", bus_no), ("💨", "Speed", f"{speed} km/h" if speed is not None else "-"),
-                          ("📍", "Near", loc or "-"), ("🛰️", "Last GPS ping", ts or "-"),
-                          ("🔄", "Updated", now_ist().strftime("%H:%M:%S"))])
-                if lat is not None and lon is not None:
-                    vm, vd = st.tabs(["🗺️ Map view", "📋 Details"])
-                    with vm:
-                        render_map(None, {"lat": lat, "lon": lon, "status": loc or ""}, marker_label=bus_no, height=520)
-                        st.link_button("Open in Google Maps", f"https://www.google.com/maps?q={lat},{lon}")
-                    with vd:
-                        st.json(data)
-                else:
-                    st.warning("No coordinates found for this bus right now.")
-                    st.json(data)
+                rmap = dict(zip(G["routes"]["route_id"], G["routes"]["route_name"])) if G is not None else {}
+                v["route"] = v["route_id"].map(rmap).fillna(v["route_id"]).replace("", "-")
+                v["gps_time"] = v["ts"].map(lambda t: dt.datetime.fromtimestamp(t, IST).strftime("%H:%M:%S")
+                                            if t else "-")
+                if flt.strip():
+                    q_ = flt.strip().upper().replace(" ", "")
+                    v = v[(v["route"].astype(str).str.upper() == q_) |
+                          v["vehicle"].astype(str).str.upper().str.replace(" ", "").str.contains(q_, regex=False)]
+                feed_time = dt.datetime.fromtimestamp(feed_ts, IST).strftime("%H:%M:%S") if feed_ts else "-"
+                kpi_grid([("🛰️", "Buses on GPS", len(v)), ("🛣️", "Routes running", v["route"].nunique()),
+                          ("📶", "Feed time", feed_time), ("🔄", "Updated", now_ist().strftime("%H:%M:%S"))])
+                if v.empty:
+                    st.warning("No live bus matches that route / bus number.")
+                    return
+                vm, vt = st.tabs(["🗺️ Live map", "📋 Vehicle list"])
+                with vm:
+                    render_vehicles_map(v, C["center"])
+                with vt:
+                    st.dataframe(v[["vehicle", "route", "speed_kmh", "gps_time", "lat", "lon"]].rename(
+                        columns={"vehicle": "Bus", "route": "Route", "speed_kmh": "Speed (km/h)",
+                                 "gps_time": "Last GPS ping", "lat": "Lat", "lon": "Lon"}),
+                        use_container_width=True, hide_index=True, height=520)
+                    if len(v) == 1:
+                        st.link_button("Open in Google Maps",
+                                       f"https://www.google.com/maps?q={v['lat'].iloc[0]},{v['lon'].iloc[0]}")
+                st.caption("Real GPS positions from the GTFS-Realtime VehiclePositions feed.")
 
-            bus_live_block()
-        else:
-            empty_state("📡", "Track a bus", "Enter the registration number and tap <b>Track bus</b>.")
+            bus_gps_block()
 
 
 # ======================================================================================
@@ -1374,15 +1618,16 @@ if PAGE == PAGES[4]:
         f"""
 <div class="rail">
   <h2 style="margin:0 0 6px 0">ℹ️ About {APP_NAME}</h2>
-  <p>{APP_NAME} is a live transit tracker for India: track any Indian Railways train and UP Roadways (UPSRTC)
-  buses with route timelines and interactive maps, find direct trains between stations for a chosen date,
-  and see a station board that respects each train's running days. Only stations where a train stops are shown.</p>
+  <p>{APP_NAME} is a live transit tracker for India: track any Indian Railways train with route timelines and
+  interactive maps, find direct trains between stations for a chosen date, see a station board that respects each
+  train's running days, and check Mumbai and Delhi city buses (timetable, route map and live GPS for Delhi).
+  Only stations where a train stops are shown.</p>
 </div>
 <div class="kgrid">
   <div class="kpi"><div class="ic">🚆</div><div class="l">Live Train</div><div class="v">Map · Timeline · Table</div></div>
   <div class="kpi"><div class="ic">🔀</div><div class="l">Between Stations</div><div class="v">Date &amp; day aware</div></div>
   <div class="kpi"><div class="ic">🏟️</div><div class="l">Station Board</div><div class="v">Next 2–24 hours</div></div>
-  <div class="kpi"><div class="ic">🚌</div><div class="l">UP Roadways</div><div class="v">Departures · Planner</div></div>
+  <div class="kpi"><div class="ic">🚌</div><div class="l">City Bus</div><div class="v">Mumbai · Delhi</div></div>
 </div>
 """, unsafe_allow_html=True)
     c1, c2 = st.columns(2)
@@ -1392,22 +1637,18 @@ if PAGE == PAGES[4]:
             f"- **Live train position:** {'configured train API ✅' if LIVE_ON else 'not configured – timetable estimate shown'}\n"
             "- **Stations, timetable:** DataMeet Indian Railways open data (CC0), with renamed station codes updated "
             "(e.g. BCT → **MMCT** Mumbai Central)\n"
-            # "- **Corrections:** optional `station_overrides.csv` and `train_running_days.csv`\n"
-            "- **UPSRTC buses:** reclaim.city transit API and UPSRTC Margdarshi")
+            "- **Mumbai buses:** community GTFS for BEST, TMT, NMMT, KDMT (croyla/mumbai-gtfs) – timetable only\n"
+            f"- **Delhi buses:** Open Transit Data Delhi – timetable + live GPS "
+            f"{'✅' if rt_live_on('Delhi') else '(key not configured)'}")
         st.markdown("#### 🗓️ How running days work")
         st.markdown(
             "A train's running days are the days it **leaves its origin**. If a train reaches a station on day 2 of "
             "its journey, it appears there one day later. The Station Board and Between Stations tabs apply this shift.")
     with c2:
-        # st.markdown("#### 🛠️ Fix a station or running days")
-        # st.markdown("**station_overrides.csv** next to `app.py`:")
-        # st.code("code,name,state,lat,lon\nMMCT,Mumbai Central,Maharashtra,18.9696,72.8194", language="text")
-        # st.markdown("**train_running_days.csv** next to `app.py`:")
-        # st.code("train_number,days\n14314,Thu\n12951,Daily\n22221,Mon Thu Sat", language="text")
-        # st.caption(f"Running-day overrides loaded: {len(load_days_override())}")
         st.markdown("#### ⚠️ Disclaimer")
-        st.markdown("Positions marked *estimated* are timetable-based, not GPS. Open timetable data may be outdated. "
-                    "Always confirm with official Indian Railways / UPSRTC sources before travel.")
+        st.markdown("Train positions marked *estimated* are timetable-based, not GPS. Live train status from a provider "
+                    "is the last reported station, not a GPS fix. Open timetable data may be outdated. Always confirm "
+                    "with official Indian Railways / city bus sources before travel.")
     st.caption(f"Version {APP_VERSION} · Developed by {BRAND}")
 
 
@@ -1557,12 +1798,12 @@ if PAGE == PAGES[5]:
 # ======================================================================================
 st.markdown(
     f'<div class="footer"><div class="fgrid">'
-    f'<div><h4>🐪 {BRAND}</h4><p>{APP_NAME} – live train &amp; UP Roadways bus tracking with route and map views. '
+    f'<div><h4>🐪 {BRAND}</h4><p>{APP_NAME} – live train and Mumbai / Delhi city bus tracking with route and map views. '
     f'A product of {BRAND}.</p></div>'
     f'<div><h4>Contact</h4><p>✉️ {CONTACT_EMAIL}</p><p>📞 {esc(PHONE_TEXT)}</p><p>🕘 {esc(WORKING_HOURS)}</p></div>'
     f'<div><h4>Address</h4><p>📍 {esc(CONTACT_ADDRESS)}</p></div></div>'
     f'© {dt.date.today().year} {BRAND} · All rights reserved · Developed by <b>{BRAND}</b><br>'
-    'Positions marked "estimated" are timetable-based, not GPS. Station/timetable open data: DataMeet (CC0). '
-    'Bus data: reclaim.city / UPSRTC Margdarshi.</div>',
+    'Train positions marked "estimated" are timetable-based, not GPS. Station/timetable open data: DataMeet (CC0). '
+    'Bus data: croyla/mumbai-gtfs (MIT-0) · Open Transit Data Delhi.</div>',
     unsafe_allow_html=True,
 )
